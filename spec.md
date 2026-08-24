@@ -1,0 +1,502 @@
+# code-pantry — product spec
+
+*Status: v1 spec, written 2026-08-25 from the Q1–Q14 grilling. Source of truth for
+what this app is. Decisions with rationale live in `docs/design.md`; architectural
+decisions in `docs/adr/`. The interview itself is in the [private notes] Log - code-pantry.md`.*
+
+---
+
+## 1. What it is
+
+**code-pantry is an offline readiness inventory.** It answers, at any moment and
+without a network:
+
+> **What software do I actually have on hand, where is each copy, and which of it
+> could I never make again?**
+
+It keeps a local shelf of the software you would want during an extended internet
+outage — source repos, release binaries, ISOs, container images, model weights,
+knowledge archives, docs — and it keeps a **ledger** of that shelf: what is
+present, on which physical medium, verified against which checksum, and how
+replaceable it is.
+
+Boring and reliable on purpose. A pantry, not a sync daemon.
+
+### The one-line framing
+
+> **code-pantry is the machine-facing equivalent of ubervent.** *(The maintainer, Q4)*
+
+ubervent inventories things in boxes, verified by a person scanning a QR code.
+code-pantry inventories bytes on media, verified by sha256, with no human in the
+loop. Same instinct, different substrate.
+
+### Why it is not just a downloader
+
+A downloader knows what it fetched. It does not know:
+
+- that the 4.7 GB file someone dropped on the disk is a Wikipedia ZIM;
+- that `app-install` staged a vendor binary here last Tuesday;
+- that you marked opentofu "buildable from cached source" but never cached a Go
+  toolchain, so that claim is false;
+- that your only copy of the Proxmox ISO is on a drive that has been unplugged
+  since 11 August.
+
+Those are the questions that matter on the day the internet stops. **The ledger is
+the product; fetching is one of the ways rows get filled.**
+
+---
+
+## 2. The two axes that make it more than a file list
+
+Every item carries two **independent** classifications. This is the idea the whole
+app is built to serve.
+
+### `recoverability` — could you make this again with what you have offline?
+
+| Value | Means |
+|---|---|
+| `fully_recoverable_offline` | Rebuildable from what is already cached. Safe to discard first. |
+| `recoverable_with_cached_toolchain` | Rebuildable *if* the compiler/deps cache is also present. |
+| `source_available_but_not_verified` | Source is here; building it is unproven. |
+| `not_recoverable_offline` | **No rebuild path. If upstream vanishes it is gone.** Protect. |
+| `unknown` | Investigate before relying on it. |
+
+These five names are **a public interface**, not an internal enum: the `app-install`
+skill's `record-app.sh` validates against them by name today.
+
+### `bootstrap_role` — how badly do you need it to get a machine running at all?
+
+`essential` · `useful` · `optional`
+
+The axes are independent because **something can be perfectly rebuildable and still
+essential** — rebuilding it requires a working machine you do not have yet. Go is
+the worked example: you can build the compiler from source, eventually, on a
+machine that already has a compiler.
+
+### The decision rule
+
+```
+not_recoverable_offline    → protect
+fully_recoverable_offline  → safe to discard under pressure
+unknown                    → investigate before relying on it
+```
+
+---
+
+## 3. The four files, and which question each answers
+
+The single most important structural decision. Four artifacts, four distinct
+questions, and **the tool never writes to the one you curate**.
+
+```
+                    DISCOVERY  (scan)
+                        │
+                        ▼
+          inventory.discovered.yaml   "What exists that I haven't classified?"
+                        │             generated · disposable · tool may replace
+              user reviews / promotes
+                        │
+                        ▼
+                inventory.yaml        "What have I decided is important, and why?"
+                        │             curated INTENT · TOOL NEVER WRITES IT
+                        ▼
+              ledger.db + ledger.yaml "What is actually present, where, what
+                        │              checksum, is it healthy?"
+                        │             resolved FACT · generated
+                        ▼
+                 pressure report
+```
+
+Plus a fourth, orthogonal to the flow:
+
+```
+                  settings.yaml       "How should the tool behave?"
+                                      preferences · hand-edited · never derived
+```
+
+Preferences are deliberately **not** in `inventory.yaml`: intent about *content*
+and preferences about *behaviour* change on different schedules and for different
+reasons.
+
+### Why the tool never writes `inventory.yaml`
+
+It is a strategic decision record with reasons in it. A tool that rewrites it will
+eventually reformat, reorder or lose a comment explaining why something matters —
+and that comment is the most valuable thing in the file. `review` **emits a YAML
+fragment for you to paste.** *(Q7)*
+
+> The tool can discover reality without pretending it understands your strategic
+> decision about that file.
+
+---
+
+## 4. The item model
+
+Every item — repo or asset, curated or discovered — is one record.
+
+```yaml
+cid: 01JQ8ZK3M7NPQR4STVWXYZ0123     # ULID, globally unique, stable forever
+name: proxmox-ve-iso
+kind: iso                            # WHAT it is
+driver: raw                          # HOW it is obtained
+
+source:
+  url: https://enterprise.proxmox.com/iso/proxmox-ve.iso
+
+storage_class: critical_assets
+priority: critical
+bootstrap_role: essential
+recoverability: not_recoverable_offline
+
+labels: [bootstrap, critical-doc]
+copies: 2
+pin: [flashusb-a]
+
+requires: []
+provides: []
+
+checksum: sha256:…
+size_bytes: 1503238553
+classification: managed              # managed | unreviewed | ignored
+notes: "Needed to rebuild the virtualisation host."
+```
+
+### `kind` × `driver` — two axes, not one *(Q13)*
+
+| `kind` — what it **is** | `driver` — how it is **obtained** |
+|---|---|
+| `source` · `package-set` · `runtime` · `image-set` · `release` · `iso` · `model` · `dataset` · `documentation` · `archive` · `file` | `git` · `raw` · `apt` · `pip` · `npm` · `pnpm` · `go` · `cargo` · `oci` |
+
+`apt`/`pip`/`npm` are **not item kinds**. Go proves it: Go *modules* are
+`driver: go`; the Go *compiler* is `kind: runtime, driver: raw`. One axis cannot
+express both.
+
+**v1 implements `git` and `raw` only.** Every other driver is additive against a
+schema that already has the slot. `raw` — download, checksum, store, verify,
+retain — covers a surprising amount.
+
+### `cid` — configuration id
+
+A ULID on **every** resource, items and targets alike. Stable for the life of the
+thing, independent of name, path or medium. It is what makes an item still
+identifiable after it is renamed, moved between drives, or exported to another
+system. *(Q12)*
+
+---
+
+## 5. Targets: the pantry spans media, not a disk
+
+A **target** is a physical medium. Most of them are unplugged most of the time.
+This is why the ledger is not "what is on this disk".
+
+### Identification: the medium describes itself *(Q5)*
+
+A marker file at the root of every target:
+
+```yaml
+# /media/user/UNTITLED/.code-pantry-target
+cid: 01JQ8ZM4P8QRST5UVWXYZ0124
+id: flashusb-a
+label: "blue Sandisk 128G"
+created: 2026-08-25
+capacity_hint: 128G
+
+accepts:
+  labels: [critical-doc, bootstrap]
+  where: recoverability == not_recoverable_offline && size < 5G
+
+mode: auto          # auto | prompt | manual | report | frozen
+fill: mirror        # policy | top-up | mirror
+mirror_policy: hard # soft | hard   (only when fill: mirror)
+reserve: 8G
+```
+
+Mount path is irrelevant. Plug it into any machine, at any path — the marker says
+what it is. A human who finds it in a drawer can read it.
+
+**A medium with no marker is refused for writes.** That is the safety property: a
+drive plugged in for some other reason can never be filled by code-pantry.
+
+### Placement: labels *and* rules *(Q10)*
+
+Targets declare what they `accept` — hand-applied `labels`, and `where` rules over
+item fields. Items carry `labels`, `copies: N` ("keep in 3 places") and
+`pin: [target-id]` ("and specifically here"). All four compose; pinning to a named
+target is the degenerate case of a rule.
+
+Hand-labelling expresses *"this specific document is critical"*. Rules express
+*"everything not_recoverable_offline under 5 GB"* without labelling four hundred
+things.
+
+### Modes: two axes, again *(Q9)*
+
+| `mode` — **when** it may write | | `fill` — **how much** |
+|---|---|---|
+| `auto` | on attach, satisfy policy unasked | `policy` — exactly what matches |
+| `prompt` | on attach, show deficit, one keypress | `top-up` — policy, then best-ranked extras until full |
+| `manual` | only when you run `place` | `mirror` — exactly the match, nothing else |
+| `report` | never writes; prints the rsync commands | |
+| `frozen` | read-only; verify only | |
+
+`mirror` has two policies:
+
+- **soft** — extras are flagged, never removed.
+- **hard** — extras are deleted, silently.
+
+### The arming principle *(Q9 — a load-bearing requirement)*
+
+> **The confirmation happens when you configure the medium, not when you use it.**
+
+`mode: auto` + `fill: mirror` + `mirror_policy: hard` is destructive and
+unattended **by design**. It is safe only because arming it is a deliberate act,
+performed calmly, recorded in the medium's own marker file.
+
+At use time there is a progress bar and **nothing else**. No "are you sure". No
+"we detected extra files, what do?". No summary to acknowledge. The maintainer's scenario
+is the specification:
+
+> maybe I'm in an emergency and have no time to wait or think and just need to
+> plug it in, have a progress bar come up "mirroring…" and quickly remove it and
+> get out once the progress bar completes.
+
+**Any confirmation added at use time is a bug.** It defeats the requirement the
+mode exists to serve.
+
+### Absent ≠ missing
+
+An offline target's items are `PRESENT-ELSEWHERE`, with a last-seen date and the
+medium's label — never `MISSING`. Only a medium that is **online and lacking the
+file** produces a real deficit.
+
+---
+
+## 6. Discovery: unknown commitments of disk space
+
+`scan` walks every online root. For anything not already known it computes size and
+sha256, detects what it appears to be, correlates it against known repos and
+releases, and writes it to `inventory.discovered.yaml` as
+`classification: unreviewed` with a **`suggested:`** block kept strictly separate
+from the real fields.
+
+It never moves or deletes anything.
+
+`review` is an interactive promote loop — **[A]dopt / [I]gnore / [S]nooze /
+[V]iew** — and *adopt emits YAML to paste*, it does not edit `inventory.yaml`.
+
+`ignored` is a first-class third state, or you get nagged forever about things you
+deliberately do not care about. Ignore rules match by path (`recursive: true`) or
+by `sha256`, and **each carries a `reason`**. Ignored files stay known, just
+unflagged.
+
+> `scan` should not merely find files. It should identify **unknown commitments of
+> disk space**. *(Q7)*
+
+### The headline number
+
+`status` leads with the total size of `unknown` recoverability — not the total size
+of the archive.
+
+> If you suddenly have to reduce the archive by 2 TB, you immediately know which
+> assets require investigation before you start deleting things.
+
+---
+
+## 7. The claim audit: your classification is a claim, not a fact
+
+The sharpest idea in the spec. Items declare `requires:` and `provides:` as
+abstract capabilities. The audit is a solver over the ledger: **can every
+requirement actually be met by something present?**
+
+```
+opentofu-linux-amd64
+  claimed:  buildable_from_cached_source
+  verdict:  buildable_if_toolchain_available   ↓
+  unmet:    go>=1.25
+```
+
+### Behaviour is a preference *(Q8)*
+
+| `audit.mode` | Effect |
+|---|---|
+| `report` **(default)** | Disagreements reported loudly. Your claim stands. |
+| `downgrade` | The pessimistic verdict wins for planning, *and* is reported. |
+
+| `audit.on_unmet_requirement` | Effect |
+|---|---|
+| `ignore` | Note it only. |
+| `register` **(default)** | Add the missing thing to the wanted list. |
+| `fetch` | Resolve and fetch it on the next sync. *(needs drivers — deferred)* |
+
+| `placement.include_dependencies` | Effect |
+|---|---|
+| `false` **(default)** | Placing an item places that item. |
+| `true` | Placing an item pulls its requirements onto the same target. |
+
+**Why the default is `report`, not `downgrade`:** silently overriding a human's
+considered judgement is how a tool stops being trusted. You opt into letting it
+argue back.
+
+**Why `downgrade` matters anyway:** `pressure-plan` consumes the *verdict*, so
+with it on, the tool will never tell you a binary is safe to delete on the
+strength of a build you cannot actually perform.
+
+---
+
+## 8. Space pressure: the reason any of this exists
+
+```
+$ code-pantry pressure-plan --target-free 500G
+```
+
+Ranks every item by `recoverability` × `bootstrap_role` × `priority` and produces
+an ordered, machine-readable plan:
+
+```
+SAFE TO DELETE FIRST     fully_recoverable_offline, rebuildable binaries,
+                         duplicate image tarballs, old patch versions
+KEEP IF POSSIBLE         latest known-good binaries, package caches
+DO NOT DELETE            not_recoverable_offline — ISOs, model weights, ZIM
+                         files, maps, firmware, offline doc collections
+INVESTIGATE FIRST        unknown recoverability, sorted by size descending
+```
+
+It **prints a plan; it does not delete.** Execution is a separate, explicit act.
+
+---
+
+## 9. Surfaces
+
+Three renderers over one ledger *(Q2)* — code-pantry is **not headless**, so Suite
+Conventions §1 (version stamp) and §3 (dev port, `make dev-publish`) both apply.
+Registry port **8438**; board twin **6438**.
+
+| Surface | Command | Role |
+|---|---|---|
+| **Terminal** | `status`, `list`, `audit`, `pressure-plan` | The outage-day view. |
+| **Static HTML** | `export --html` | **The survival surface.** One self-contained file written next to the pantry, readable from the drive on a machine with no code-pantry binary at all. |
+| **Web UI** | `serve --addr :8438` | The everyday browsable view, on the LAN/tailnet. |
+
+The static index is the one that has to work when nothing else does. It is not a
+convenience — it is the answer to "the binary won't run on this machine."
+
+### On-disk layout *(Q14)*
+
+```
+/mnt/data/code-pantry/
+  .code-pantry-target      this disk IS a target (id: linux-2tb-assets)
+  README.txt               plain text — what this is, how to read it with NO binary
+  source/                  git mirrors — cheap, keep-all
+  assets/                  bulky, rebuildable
+  critical-assets/         bulky, irreplaceable
+  manifests/               ledger, discovered, reports, lock
+```
+
+`README.txt` is deliberate. Someone who finds this disk in five years should be
+able to work out what they are holding.
+
+---
+
+## 10. Failure model
+
+The tool is pessimistic and keeps old data.
+
+- **Never** delete a local repo because the remote vanished.
+- **Never** fail the whole run because one item failed.
+- Log every item's result; keep last-known-good state per item.
+- Mark stale, do not remove.
+- No destructive pruning unless explicitly enabled.
+- An unreachable target is **offline**, not empty. It never triggers deletion,
+  re-fetch, or a deficit.
+
+The one deliberate exception is `mirror_policy: hard`, which deletes extras on a
+medium you explicitly armed for it. Nothing else in the tool deletes anything.
+
+---
+
+## 11. Boundaries against sibling apps *(Q4, Q12)*
+
+| App | Inventories | Verified by |
+|---|---|---|
+| **code-pantry** | bytes on media | sha256, no human in the loop |
+| **ubervent** | things in boxes | a person scanning a QR code |
+| **ITApp** | assets under management | owners, faults, lifecycles |
+
+The overlap is the word "inventory" and nothing else.
+
+### The ITApp seam
+
+**Primary direction is ITApp → code-pantry.** You mark a software CI in ITApp
+("Docker", "VSCode") and it arrives in code-pantry as something to hold. Physical
+media are **not** the integration — a USB drive is an ordinary ITApp/ubervent asset
+with a QR code and has nothing to do with code-pantry.
+
+**Secondary direction is a migration export**, for someone who ran code-pantry
+standalone and later adopts ITApp. It exports **medium + asset, itemised** — not
+"a medium holding 41 assets". ITApp cares which ones.
+
+**Two-way sync comes free by partitioning field ownership**, rather than by
+building a sync engine:
+
+| ITApp owns | code-pantry owns |
+|---|---|
+| location, owner, lifecycle, CI relationships | bytes, checksum, size, recoverability, placement, presence |
+
+The two sides never write the same field, so there is no conflict resolution to
+design and no last-writer-wins rule to get wrong. `cid` is the correlation key.
+
+Per house conventions §4 the link is **optional and config-driven in both
+directions. Neither app is ever a hard dependency of the other.** Dropping
+code-pantry must leave ITApp working, holding CIs that simply stop updating.
+
+---
+
+## 12. Non-goals
+
+- **Not a package mirror.** Package-*set* caching later; full distro mirroring never.
+- **Not a scheduler.** systemd timers do that. *(house conventions: the OS is better at it.)*
+- **Not a backup tool.** restic/borg exist. code-pantry holds public artifacts you
+  could in principle re-download — its job is knowing whether you actually could.
+- **Not a sync daemon.** It runs, does a thing, and exits.
+- **Not a general file manager.** It refuses to write to unmarked media.
+- **Not a dependency solver.** It keeps a coarse cross-ecosystem capability graph
+  and delegates real transitive closure to the tools that own it. *(Deferred; Q13.)*
+- **Does not curate for you.** It will tell you 1.6 TB is unclassified. It will not
+  guess what you meant.
+
+---
+
+## 13. Milestones
+
+**M1 — the shelf exists** *(soft-locked; a starting line, not a contract)*
+Config + settings · the four-file model · `kind`/`driver` schema with `git` + `raw` ·
+`scan` / `review` / `status` / `list` · git mirror sync · ledger · `export --html` ·
+version stamp · Makefile · CI.
+*End state: point it at `/mnt/data`, run `sync`, and `status` tells you the truth.*
+
+**M2 — the pantry spans media**
+Targets · `.code-pantry-target` markers · labels/rules/copies/pin · `place` ·
+online/offline presence · mirror (soft, then hard) · attach handling.
+
+**M3 — the pantry argues back**
+`requires`/`provides` · `audit` · claim-vs-verdict · `pressure-plan` · wanted list.
+
+**M4 — the pantry is browsable**
+`serve` · web UI · version stamp in chrome · `make dev-publish` on 8438.
+
+**M5 — the pantry reaches further**
+Additional drivers (`oci`, `apt`, `pip`, `npm`, `go`, `cargo`) · package-set
+closures · `kit build` · GitHub starred-repo discovery · ITApp seam.
+
+**Review rounds** — standing bucket for amendments to shipped surfaces.
+
+---
+
+## 14. Success test
+
+One question, asked on a bad day with no internet:
+
+> *"I need 500 GB back. What goes?"*
+
+code-pantry answers it in one command, correctly, without you having to reason it
+out under pressure — and it is honest about the part of the answer it does not
+know.
