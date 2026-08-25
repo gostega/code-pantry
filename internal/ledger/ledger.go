@@ -1,0 +1,284 @@
+// Package ledger is the resolved fact: what is actually present right now,
+// where, with what checksum, and whether it is healthy.
+//
+// ADR-0002: SQLite is authoritative; a plain-text mirror is regenerated after
+// every mutating command and never read back. The mirror exists because the
+// whole point of the pantry is to be legible when things are broken, and a
+// ledger you can only read by running a binary that may not run is a ledger
+// that fails in exactly the scenario it was built for.
+package ledger
+
+import (
+	"database/sql"
+	"fmt"
+	"time"
+
+	"github.com/gostega/code-pantry/internal/model"
+	_ "modernc.org/sqlite" // pure Go, no cgo — ADR-0001
+)
+
+// Presence is where one item's bytes were last seen on one target.
+type Presence struct {
+	CID        string
+	TargetID   string
+	Path       string
+	SizeBytes  int64
+	SHA256     string
+	LastSeen   time.Time
+	TargetOnline bool
+}
+
+// Row is an item as the ledger knows it, joined with what is known about its
+// copies.
+type Row struct {
+	model.Item
+	Copies   []Presence
+	FirstSeen time.Time
+	LastSeen  time.Time
+}
+
+// PresentSomewhere reports whether any copy is known, online or not.
+//
+// The distinction ADR-0004 insists on: an item on an unplugged drive is
+// PRESENT-ELSEWHERE, never MISSING. Only an item with no known copy at all is
+// actually absent.
+func (r Row) PresentSomewhere() bool { return len(r.Copies) > 0 }
+
+// PresentOnline reports whether a copy is reachable right now.
+func (r Row) PresentOnline() bool {
+	for _, c := range r.Copies {
+		if c.TargetOnline {
+			return true
+		}
+	}
+	return false
+}
+
+// Store is the ledger database.
+type Store struct {
+	db   *sql.DB
+	path string
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS items (
+  cid             TEXT PRIMARY KEY,
+  name            TEXT NOT NULL,
+  kind            TEXT NOT NULL,
+  driver          TEXT NOT NULL,
+  storage_class   TEXT NOT NULL,
+  grp             TEXT NOT NULL DEFAULT '',
+  priority        TEXT NOT NULL DEFAULT '',
+  bootstrap_role  TEXT NOT NULL DEFAULT '',
+  recoverability  TEXT NOT NULL,
+  classification  TEXT NOT NULL,
+  source_url      TEXT NOT NULL DEFAULT '',
+  source_repo     TEXT NOT NULL DEFAULT '',
+  notes           TEXT NOT NULL DEFAULT '',
+  first_seen      TEXT NOT NULL,
+  last_seen       TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS items_name ON items(name);
+CREATE INDEX IF NOT EXISTS items_recoverability ON items(recoverability);
+CREATE INDEX IF NOT EXISTS items_classification ON items(classification);
+
+CREATE TABLE IF NOT EXISTS presence (
+  cid         TEXT NOT NULL,
+  target_id   TEXT NOT NULL,
+  path        TEXT NOT NULL,
+  size_bytes  INTEGER NOT NULL DEFAULT 0,
+  sha256      TEXT NOT NULL DEFAULT '',
+  last_seen   TEXT NOT NULL,
+  PRIMARY KEY (cid, target_id)
+);
+
+CREATE TABLE IF NOT EXISTS targets (
+  cid        TEXT PRIMARY KEY,
+  id         TEXT NOT NULL UNIQUE,
+  label      TEXT NOT NULL DEFAULT '',
+  root       TEXT NOT NULL DEFAULT '',
+  online     INTEGER NOT NULL DEFAULT 0,
+  last_seen  TEXT NOT NULL
+);
+
+-- generation increments on every mutating command. The text mirror records the
+-- generation it was written from, so status can tell you it is stale rather
+-- than quietly trusting it (ADR-0002).
+CREATE TABLE IF NOT EXISTS meta (
+  key    TEXT PRIMARY KEY,
+  value  TEXT NOT NULL
+);
+`
+
+// Open opens or creates the ledger.
+func Open(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	// The ledger is written by one process at a time, but a scan holds a write
+	// transaction for a while. WAL keeps a concurrent read (a `status` in
+	// another terminal) from blocking.
+	for _, pragma := range []string{
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA foreign_keys=ON",
+	} {
+		if _, err := db.Exec(pragma); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("%s: %w", pragma, err)
+		}
+	}
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("creating schema: %w", err)
+	}
+	return &Store{db: db, path: path}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+const stamp = time.RFC3339
+
+// UpsertItem records an item, preserving its cid and first-seen date.
+//
+// The cid is the identity: an item that changes name keeps its row. ADR-0008
+// says a cid is forever, so this never writes a new one over an existing one.
+func (s *Store) UpsertItem(it model.Item) error {
+	now := time.Now().UTC().Format(stamp)
+	_, err := s.db.Exec(`
+INSERT INTO items (cid,name,kind,driver,storage_class,grp,priority,bootstrap_role,
+                   recoverability,classification,source_url,source_repo,notes,
+                   first_seen,last_seen)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(cid) DO UPDATE SET
+  name=excluded.name, kind=excluded.kind, driver=excluded.driver,
+  storage_class=excluded.storage_class, grp=excluded.grp,
+  priority=excluded.priority, bootstrap_role=excluded.bootstrap_role,
+  recoverability=excluded.recoverability, classification=excluded.classification,
+  source_url=excluded.source_url, source_repo=excluded.source_repo,
+  notes=excluded.notes, last_seen=excluded.last_seen`,
+		it.CID, it.Name, it.Kind, it.Driver, it.StorageClass, it.Group,
+		it.Priority, it.BootstrapRole, it.Recoverability, it.Classification,
+		it.Source.URL, it.SourceRepo, it.Notes, now, now)
+	return err
+}
+
+// FindByName returns an existing item's cid, so that reloading the inventory
+// reuses the cid already minted rather than creating a duplicate row each run.
+func (s *Store) FindByName(name string) (string, bool) {
+	var cid string
+	err := s.db.QueryRow(`SELECT cid FROM items WHERE name = ?`, name).Scan(&cid)
+	if err != nil {
+		return "", false
+	}
+	return cid, true
+}
+
+// RecordPresence notes that an item's bytes were seen on a target.
+func (s *Store) RecordPresence(p Presence) error {
+	_, err := s.db.Exec(`
+INSERT INTO presence (cid,target_id,path,size_bytes,sha256,last_seen)
+VALUES (?,?,?,?,?,?)
+ON CONFLICT(cid,target_id) DO UPDATE SET
+  path=excluded.path, size_bytes=excluded.size_bytes,
+  sha256=excluded.sha256, last_seen=excluded.last_seen`,
+		p.CID, p.TargetID, p.Path, p.SizeBytes, p.SHA256,
+		time.Now().UTC().Format(stamp))
+	return err
+}
+
+// UpsertTarget records a medium and whether it is reachable right now.
+func (s *Store) UpsertTarget(cid, id, label, root string, online bool) error {
+	n := 0
+	if online {
+		n = 1
+	}
+	_, err := s.db.Exec(`
+INSERT INTO targets (cid,id,label,root,online,last_seen) VALUES (?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET
+  label=excluded.label, root=excluded.root, online=excluded.online,
+  last_seen=CASE WHEN excluded.online=1 THEN excluded.last_seen ELSE targets.last_seen END`,
+		cid, id, label, root, n, time.Now().UTC().Format(stamp))
+	return err
+}
+
+// Rows returns every item with its known copies, ordered by cid so that the
+// text mirror diffs cleanly and reads in the order things entered the pantry.
+func (s *Store) Rows() ([]Row, error) {
+	rows, err := s.db.Query(`
+SELECT cid,name,kind,driver,storage_class,grp,priority,bootstrap_role,
+       recoverability,classification,source_url,source_repo,notes,first_seen,last_seen
+FROM items ORDER BY cid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Row
+	for rows.Next() {
+		var r Row
+		var first, last string
+		if err := rows.Scan(&r.CID, &r.Name, &r.Kind, &r.Driver, &r.StorageClass,
+			&r.Group, &r.Priority, &r.BootstrapRole, &r.Recoverability,
+			&r.Classification, &r.Source.URL, &r.SourceRepo, &r.Notes,
+			&first, &last); err != nil {
+			return nil, err
+		}
+		r.FirstSeen, _ = time.Parse(stamp, first)
+		r.LastSeen, _ = time.Parse(stamp, last)
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return s.attachPresence(out)
+}
+
+func (s *Store) attachPresence(items []Row) ([]Row, error) {
+	rows, err := s.db.Query(`
+SELECT p.cid, p.target_id, p.path, p.size_bytes, p.sha256, p.last_seen,
+       COALESCE(t.online, 0)
+FROM presence p LEFT JOIN targets t ON t.id = p.target_id
+ORDER BY p.target_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	byCID := map[string][]Presence{}
+	for rows.Next() {
+		var p Presence
+		var seen string
+		var online int
+		if err := rows.Scan(&p.CID, &p.TargetID, &p.Path, &p.SizeBytes,
+			&p.SHA256, &seen, &online); err != nil {
+			return nil, err
+		}
+		p.LastSeen, _ = time.Parse(stamp, seen)
+		p.TargetOnline = online == 1
+		byCID[p.CID] = append(byCID[p.CID], p)
+	}
+	for i := range items {
+		items[i].Copies = byCID[items[i].CID]
+	}
+	return items, rows.Err()
+}
+
+// Bump increments the generation counter. Called after any mutating command so
+// the text mirror can tell whether it is current.
+func (s *Store) Bump() (int, error) {
+	var gen int
+	_ = s.db.QueryRow(`SELECT value FROM meta WHERE key='generation'`).Scan(&gen)
+	gen++
+	_, err := s.db.Exec(`INSERT INTO meta (key,value) VALUES ('generation',?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, gen)
+	return gen, err
+}
+
+// Generation returns the current counter.
+func (s *Store) Generation() int {
+	var gen int
+	_ = s.db.QueryRow(`SELECT value FROM meta WHERE key='generation'`).Scan(&gen)
+	return gen
+}
