@@ -1,42 +1,93 @@
 # code-pantry
 
-A local shelf of the software you would want on hand during an extended
-internet outage — source repos, release binaries, ISOs, container images and
-docs — kept deliberately, not accidentally.
+**An offline readiness inventory.** It answers, at any moment and without a
+network:
 
-Boring and reliable on purpose: a repo pantry, not a clever sync daemon.
+> What software do I actually have on hand, where is each copy, and which of it
+> could I never make again?
 
-## Files
+It keeps a local shelf of the software you would want during an extended
+internet outage — source repos, release binaries, ISOs, container images, model
+weights, knowledge archives — and it keeps a **ledger** of that shelf: what is
+present, on which physical medium, verified against which checksum, and how
+replaceable it is.
 
-| File | What |
+Boring and reliable on purpose. A pantry, not a sync daemon.
+
+## Quick start
+
+```bash
+make build
+./bin/code-pantry init                 # create the pantry root
+./bin/code-pantry sync                 # fetch what the inventory asks for
+./bin/code-pantry scan                 # find unknown commitments of disk space
+./bin/code-pantry status               # what is on the shelf, and what needs deciding
+./bin/code-pantry export               # write the self-contained static index
+```
+
+## The two axes
+
+Every item carries two **independent** classifications. This is the idea the
+whole tool is built to serve.
+
+**`recoverability`** — could you make this again offline?
+`fully_recoverable_offline` → `recoverable_with_cached_toolchain` →
+`source_available_but_not_verified` → `not_recoverable_offline` → `unknown`
+
+**`bootstrap_role`** — how badly do you need it to get a machine running at all?
+`essential` · `useful` · `optional`
+
+They are independent because something can be perfectly rebuildable and still
+essential: rebuilding it needs a working machine you do not have yet.
+
+```
+not_recoverable_offline    → protect
+fully_recoverable_offline  → safe to discard under pressure
+unknown                    → investigate before relying on it
+```
+
+`status` leads with the **total size of `unknown` recoverability**, not the size
+of the archive. If you have to free 2 TB, that is the number that tells you what
+to look at before you start deleting.
+
+## The four files
+
+Four artifacts, four questions, and one hard rule.
+
+| File | Answers | Written by |
+|---|---|---|
+| `inventory.discovered.yaml` | What exists that I haven't classified? | generated, disposable |
+| `inventory.yaml` | What have I decided is important, and why? | **you — never the tool** |
+| `ledger.db` + `ledger.yaml` | What is actually present, where, is it healthy? | generated fact |
+| `settings.yaml` | How should the tool behave? | you |
+
+**code-pantry never writes `inventory.yaml`.** It is a decision record with
+reasons in it, and those reasons are the most valuable thing in the file.
+`review` emits a YAML fragment for you to paste. See `docs/adr/0003`.
+
+## Three surfaces
+
+| Surface | Command | Role |
+|---|---|---|
+| Terminal | `status`, `list` | The outage-day view |
+| Static HTML | `export --html` | **The survival surface** — one self-contained file, readable off the drive on a machine with no code-pantry binary |
+| Web UI | `serve` *(M4)* | The everyday browsable view, on the LAN |
+
+## Where things are
+
+| | |
 |---|---|
-| `inventory.yaml` | **The hand-maintained list.** What to keep, where it goes, and how recoverable it is. Start here. |
-| `initial-spec.md` | The `repo-cache` tool spec: config shape, commands, git sync behaviour, failure model, and a long survey of categories worth caching |
-| `initial-spec-addition.md` | The storage-class and **recoverability** model — separate destinations for cheap source vs bulky assets, and a per-item flag for what can actually be rebuilt |
+| What it is for | `spec.md` |
+| Why it is built this way | `docs/design.md` |
+| Decisions a fresh agent would relitigate | `docs/adr/` |
+| What is left to do | `backlog milestone list` |
+| What the maintainer actually said | [private notes] Log - code-pantry.md` |
 
-The tool itself is not written yet. `inventory.yaml` is useful before it exists:
-it is the decision record of what matters and why.
+## Status
 
-## The idea worth keeping
+**M1 works end to end.** `init`, `sync` (git mirrors), `scan`, `status`, `list`,
+`drift`, `discovered`, `export`.
 
-Every item carries two independent flags:
-
-- **`recoverability`** — could you make this again with what you have offline?
-  `not_recoverable_offline` means protect it; `fully_recoverable_offline` means
-  it is safe to delete first under space pressure.
-- **`bootstrap_role`** — how badly do you need it to get a machine running at
-  all? Something can be perfectly rebuildable and still `essential`, because
-  rebuilding it requires a working machine you do not have yet.
-
-Those two axes are what turn a pile of downloads into an **offline readiness
-inventory** — the thing that answers "I need 500 GB back, what goes?" without
-you having to reason it out under pressure.
-
-## Current contents
-
-Boot media tooling only so far — Ventoy and netboot.xyz. They come first
-because they are the chicken-and-egg layer: without a way to boot a machine,
-every ISO on the shelf is inert.
-
-Not yet listed: the distro ISOs themselves, local AI, Kiwix knowledge archives,
-toolchains, and self-hosted apps. See `initial-spec.md` for the survey.
+Not yet: the raw driver, the `review` loop, media targets and replication, the
+claim audit, `pressure-plan`, and the served UI. `backlog milestone list` has
+the real state.
