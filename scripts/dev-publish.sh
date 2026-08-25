@@ -16,7 +16,7 @@ BASE="${CODE_PANTRY_DIR:-/mnt/data/code-pantry}"
 
 mkdir -p "$WORKDIR"
 
-host() { hostname | cut -d. -f1; }
+host() { hostname | cut -d. -f1 | tr "[:upper:]" "[:lower:]"; }
 
 expose() {
   if command -v tailscale >/dev/null 2>&1; then
