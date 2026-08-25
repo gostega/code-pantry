@@ -1,29 +1,55 @@
 # code-pantry inventory — the hand-maintained list.
 #
-# This is the `repos.yaml` / `inventory.yaml` the spec calls for: the file a
-# human curates. Anything discovered automatically (GitHub stars) belongs in a
-# generated sibling file, never in here — see initial-spec.md, "GitHub starred
-# repo import".
+# THIS FILE IS YOURS. code-pantry never writes it (docs/adr/0003). It is the
+# strategic decision record: what you decided is important, and why. The prose in
+# the `notes:` fields is the most valuable thing here — it is what a future you,
+# under pressure, will actually read.
 #
-# Field model and the `recoverability` enum come from initial-spec-addition.md.
-# The enum is the whole point of this file: it is what lets you decide, under
-# disk or time pressure, what is safe to delete and what is irreplaceable.
+# Anything discovered automatically lands in manifests/inventory.discovered.yaml,
+# never in here. `code-pantry review` prints a block to paste when you decide a
+# discovery matters.
 #
-#   fully_recoverable_offline          safe to discard, you can regenerate it
-#   recoverable_with_cached_toolchain  need the compiler/deps cache too
-#   source_available_but_not_verified  source is here, building it is unproven
-#   not_recoverable_offline            protect this — you cannot make it again
-#   unknown                            investigate before relying on it
+# ── the field model ─────────────────────────────────────────────────────────
 #
-# bootstrap_role is a SEPARATE axis: how badly you need the thing to get a
-# machine running at all. Something can be buildable and still essential.
+# Every item carries two INDEPENDENT axes, which is the whole point of the file:
+#
+#   recoverability      could you make this again with what you have offline?
+#     fully_recoverable_offline          safe to discard, you can regenerate it
+#     recoverable_with_cached_toolchain  need the compiler/deps cache too
+#     source_available_but_not_verified  source is here, building it is unproven
+#     not_recoverable_offline            protect this — you cannot make it again
+#     unknown                            investigate before relying on it
+#
+#   bootstrap_role      how badly do you need it to get a machine running AT ALL?
+#     essential · useful · optional
+#
+# They are separate because something can be perfectly rebuildable and still
+# essential — rebuilding it needs a working machine you do not have yet.
+#
+# And two more axes describe the thing itself (docs/adr/0005):
+#
+#   kind    what it IS        source · package-set · runtime · image-set · release
+#                             iso · model · dataset · documentation · archive · file
+#   driver  how it is GOT     git · raw  (implemented)
+#                             apt · pip · npm · pnpm · go · cargo · oci  (deferred)
+#
+#   cid     a ULID, globally unique, stable forever. Assigned once and never
+#           regenerated (docs/adr/0008). It is what keeps an item identifiable
+#           after a rename, a move between drives, or an export to ITApp.
+#
+# Updated 2026-08-25: migrated off the pre-rename vocabulary this file was
+# drafted in — `destination` → `storage_class`, the single `class` axis split
+# into `kind` + `driver`, and `theoretically_buildable` (from the superseded
+# `rebuild_status` enum) → `source_available_but_not_verified`. Roots repointed
+# from the aspirational /srv/offline at the real disk. `code-pantry drift` now
+# reports clean.
 
 storage:
   roots:
-    source: /srv/offline/source
-    assets: /mnt/bulk/offline-assets
-    critical_assets: /mnt/portable/offline-critical
-    manifests: /srv/offline/manifests
+    source:          /mnt/data/code-pantry/source
+    assets:          /mnt/data/code-pantry/assets
+    critical_assets: /mnt/data/code-pantry/critical-assets
+    manifests:       /mnt/data/code-pantry/manifests
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Boot media tooling.
@@ -35,15 +61,18 @@ storage:
 
 repos:
 
-  - name: ventoy
-    kind: source_repo
-    url: https://github.com/ventoy/Ventoy.git
+  - cid: 01M0V7S9772GJP2JEPNR2F55G0
+    name: ventoy
+    kind: source
+    driver: git
+    source:
+      url: https://github.com/ventoy/Ventoy.git
     group: infra/boot-media
-    destination: source
+    storage_class: source
     priority: high
     bootstrap_role: essential
     recoverability: source_available_but_not_verified
-    expected_asset_classes: [release_binary, iso]
+    expected_asset_classes: [release, iso]
     notes: >
       Multiboot USB creator: format a stick once, then drop ISOs onto it and
       boot any of them. The reason to keep it is that it turns the ISO shelf
@@ -53,15 +82,18 @@ repos:
       that this pantry does not cache, so "we have the source" does NOT mean
       "we can rebuild it". Treat the release tarball as the real artifact.
 
-  - name: netboot.xyz
-    kind: source_repo
-    url: https://github.com/netbootxyz/netboot.xyz.git
+  - cid: 01M0V7S977VA9R6760DCR7G9HW
+    name: netboot.xyz
+    kind: source
+    driver: git
+    source:
+      url: https://github.com/netbootxyz/netboot.xyz.git
     group: infra/boot-media
-    destination: source
+    storage_class: source
     priority: high
     bootstrap_role: essential
     recoverability: recoverable_with_cached_toolchain
-    expected_asset_classes: [iso, release_binary, docker_image]
+    expected_asset_classes: [iso, release, image-set]
     notes: >
       iPXE boot menu that PXE-boots installers over the network — one small boot
       artifact instead of a drawer of sticks.
@@ -73,28 +105,33 @@ repos:
 
 assets:
 
-  - name: ventoy-linux-tarball
-    kind: asset
-    class: release_binary
+  - cid: 01M0V7S977GGHYB36KX006K988
+    name: ventoy-linux-tarball
+    kind: release
+    driver: raw
     source_repo: ventoy
-    url: https://github.com/ventoy/Ventoy/releases/latest
-    file_pattern: "ventoy-*-linux.tar.gz"     # ~19 MB (v1.1.17, checked 2026-08-17)
-    destination: critical_assets
+    source:
+      url: https://github.com/ventoy/Ventoy/releases/latest
+      file_pattern: "ventoy-*-linux.tar.gz"     # ~19 MB (v1.1.17, checked 2026-08-17)
+    storage_class: critical_assets
     priority: critical
     bootstrap_role: essential
     recoverability: not_recoverable_offline
+    labels: [bootstrap]
     notes: >
       The actual usable Ventoy. Filed under critical_assets, not assets, because
       it cannot be rebuilt from the cached source in practice (see the repo
       entry) and it is the thing that makes every cached ISO bootable. Tiny —
       there is no space argument for ever dropping it.
 
-  - name: ventoy-livecd-iso
-    kind: asset
-    class: iso
+  - cid: 01M0V7S977XE2S5FRFQ85V9T6A
+    name: ventoy-livecd-iso
+    kind: iso
+    driver: raw
     source_repo: ventoy
-    file_pattern: "ventoy-*-livecd.iso"       # ~186 MB
-    destination: assets
+    source:
+      file_pattern: "ventoy-*-livecd.iso"       # ~186 MB
+    storage_class: assets
     priority: medium
     bootstrap_role: useful
     recoverability: not_recoverable_offline
@@ -103,41 +140,51 @@ assets:
       The recursive case — you need it only when you have nothing else to run
       Ventoy from. Keep if space allows; the Linux tarball covers the normal path.
 
-  - name: netbootxyz-boot-artifacts
-    kind: asset
-    class: release_binary
+  - cid: 01M0V7S977ZHBTB37N3Z41M4BQ
+    name: netbootxyz-boot-artifacts
+    kind: release
+    driver: raw
     source_repo: netboot.xyz
-    url: https://github.com/netbootxyz/netboot.xyz/releases/latest
-    files:                                     # x86_64; add arm64/legacy if needed
-      - netboot.xyz.iso
-      - netboot.xyz.efi
-      - netboot.xyz.kpxe                       # legacy BIOS PXE
-      - netboot.xyz-multiarch.img
-      - menus.tar.gz                           # the menu definitions themselves
-    destination: critical_assets
+    source:
+      url: https://github.com/netbootxyz/netboot.xyz/releases/latest
+      files:                                     # x86_64; add arm64/legacy if needed
+        - netboot.xyz.iso
+        - netboot.xyz.efi
+        - netboot.xyz.kpxe                       # legacy BIOS PXE
+        - netboot.xyz-multiarch.img
+        - menus.tar.gz                           # the menu definitions themselves
+    storage_class: critical_assets
     priority: high
     bootstrap_role: essential
     recoverability: recoverable_with_cached_toolchain
+    labels: [bootstrap]
     notes: >
       All small (a few MB each). menus.tar.gz matters as much as the boot images:
       it is the menu tree, and without it a locally-mirrored setup has nothing
       to display.
 
-  - name: netbootxyz-local-mirror
-    kind: asset
-    class: docker_image
-    image: ghcr.io/netbootxyz/netbootxyz:latest
+  - cid: 01M0V7S977TARRDNXRK51T8TK9
+    name: netbootxyz-local-mirror
+    kind: image-set
+    driver: oci                                  # deferred driver — see docs/adr/0005
+    source:
+      image: ghcr.io/netbootxyz/netbootxyz:latest
     source_repo: netboot.xyz
-    destination: assets
+    storage_class: assets
     priority: high
     bootstrap_role: essential
-    recoverability: theoretically_buildable
+    recoverability: source_available_but_not_verified
     notes: >
       This is the piece that makes netboot.xyz work with no internet: it serves
       the boot menu AND hosts locally-downloaded installer assets, so the menu
       points at your own mirror instead of the public one. Cache the image, and
       separately cache the installer ISOs it will serve — the container is only
       the delivery mechanism, it ships no distro content of its own.
+      Recoverability was `theoretically_buildable` under the old rebuild_status
+      enum; that maps to source_available_but_not_verified, which says the same
+      thing: the source exists, nobody has built it offline.
+      driver: oci is not implemented in this build — `sync` will report it as
+      deferred rather than failing.
 
 # Deliberately NOT listed yet: the distro ISOs both of these exist to boot
 # (Debian, Proxmox, Alpine, SystemRescue, Clonezilla, memtest86+). They are the

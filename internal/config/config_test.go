@@ -162,34 +162,68 @@ func TestPartialSettingsGetDefaults(t *testing.T) {
 	}
 }
 
-func TestRepoInventoryDriftIsReportedNotRepaired(t *testing.T) {
+func TestRepoInventoryIsCleanAndIsNotModifiedByLoading(t *testing.T) {
+	// The curated file was migrated off the pre-rename vocabulary on 2026-08-25,
+	// so it should now load with no drift at all. Legacy translation itself is
+	// covered by fixtures in model/legacy_test.go — this test guards the real
+	// file, and the two things it must be: clean, and untouched.
 	path := filepath.Join("..", "..", "inventory.yaml")
 	if _, err := os.Stat(path); err != nil {
 		t.Skip("no inventory.yaml at repo root")
 	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	inv, err := LoadInventory(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	items, drift := inv.ItemsWithDrift()
-	if len(drift) == 0 {
-		t.Fatal("the curated file uses pre-rename vocabulary; drift must be reported")
-	}
-	t.Logf("%d drift notes from the curated inventory:", len(drift))
 	for _, d := range drift {
-		t.Logf("  %s", d)
+		t.Errorf("the curated inventory has drifted back to superseded vocabulary: %s", d)
 	}
-	// Whatever the file says, every loaded item must end up valid.
+	if len(items) == 0 {
+		t.Fatal("expected the curated inventory to contain items")
+	}
 	for _, it := range items {
 		if err := it.Validate(); err != nil {
-			t.Errorf("item did not translate to a valid record: %v", err)
+			t.Errorf("item does not validate: %v", err)
+		}
+		// Every curated item now carries its own cid, so identity survives a
+		// rename rather than being re-derived from the name (ADR-0008).
+		if it.CID == "" {
+			t.Errorf("item %q has no cid in the curated file", it.Name)
 		}
 	}
-	// And the file on disk must be untouched.
-	before, _ := os.ReadFile(path)
-	inv.Items()
+
 	after, _ := os.ReadFile(path)
 	if string(before) != string(after) {
 		t.Fatal("loading the inventory modified it — ADR-0003 forbids this")
+	}
+}
+
+func TestCuratedCIDsAreStableAcrossLoads(t *testing.T) {
+	// A cid written into the curated file must be the one that reaches the
+	// ledger. If Normalise were to remint it, the correlation key ADR-0007
+	// depends on would change every run.
+	path := filepath.Join("..", "..", "inventory.yaml")
+	if _, err := os.Stat(path); err != nil {
+		t.Skip("no inventory.yaml at repo root")
+	}
+	first, err := LoadInventory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := LoadInventory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := first.Items(), second.Items()
+	for i := range a {
+		if a[i].CID != b[i].CID {
+			t.Errorf("%s: cid changed between loads (%s → %s)", a[i].Name, a[i].CID, b[i].CID)
+		}
 	}
 }
