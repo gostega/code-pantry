@@ -1,0 +1,205 @@
+// Package render turns the ledger into the three surfaces: terminal, static
+// HTML, and (from M4) a served web UI. Three renderers over one ledger, not
+// three code paths.
+package render
+
+import (
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+
+	"github.com/gostega/code-pantry/internal/ledger"
+	"github.com/gostega/code-pantry/internal/model"
+)
+
+// Bytes formats a size the way someone deciding what to delete wants to read
+// it: two significant figures is plenty, and the unit matters more than the
+// digits.
+func Bytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit && exp < 5; m /= unit {
+		div *= unit
+		exp++
+	}
+	v := float64(n) / float64(div)
+	format := "%.1f %ciB"
+	if v >= 10 {
+		format = "%.0f %ciB"
+	}
+	return fmt.Sprintf(format, v, "KMGTPE"[exp])
+}
+
+// action is the one-word verdict shown against an item: what you should do with
+// it when space runs short.
+func action(r model.Recoverability) string {
+	switch r {
+	case model.NotRecoverable:
+		return "PROTECT"
+	case model.RecoverabilityUnknown:
+		return "INVESTIGATE"
+	case model.FullyRecoverable:
+		return "DISPOSABLE"
+	default:
+		return "KEEP"
+	}
+}
+
+// Status writes the terminal view.
+func Status(w io.Writer, rows []ledger.Row, sum ledger.Summary, drift []model.Drift, generation int) {
+	fmt.Fprintf(w, "code-pantry — %d items, %s tracked\n\n", sum.TotalItems, Bytes(sum.TotalBytes))
+
+	// The headline. Q7: this number is more useful than the size of the archive.
+	if sum.UnknownRecoverability.Count > 0 {
+		fmt.Fprintf(w, "  ❓ %-28s %8s  %3d items   ← decide these before you need to\n",
+			"unknown recoverability", Bytes(sum.UnknownRecoverability.Bytes), sum.UnknownRecoverability.Count)
+	}
+	fmt.Fprintf(w, "  ⛔ %-28s %8s  %3d items\n",
+		"protected — cannot be remade", Bytes(sum.Protected.Bytes), sum.Protected.Count)
+	fmt.Fprintln(w)
+
+	fmt.Fprintln(w, "  by classification")
+	for _, b := range sum.ByClassification {
+		fmt.Fprintf(w, "    %-14s %5d items %10s\n", b.Label, b.Count, Bytes(b.Bytes))
+	}
+	fmt.Fprintln(w)
+
+	fmt.Fprintln(w, "  by recoverability")
+	for _, b := range sum.ByRecoverability {
+		if b.Count == 0 {
+			continue
+		}
+		fmt.Fprintf(w, "    %-34s %5d items %10s\n", b.Label, b.Count, Bytes(b.Bytes))
+	}
+	fmt.Fprintln(w)
+
+	if sum.NoCopyAnywhere > 0 {
+		fmt.Fprintf(w, "  ⚠ %d item(s) in the inventory have no copy on any medium — wanted, not held.\n\n",
+			sum.NoCopyAnywhere)
+	}
+
+	// Items, ordered so the things you would lose come first.
+	sorted := append([]ledger.Row(nil), rows...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		a, b := sorted[i], sorted[j]
+		if a.Recoverability.Disposability() != b.Recoverability.Disposability() {
+			return a.Recoverability.Disposability() > b.Recoverability.Disposability()
+		}
+		return a.Size() > b.Size()
+	})
+
+	fmt.Fprintf(w, "  %-12s %-28s %10s  %s\n", "ACTION", "ITEM", "SIZE", "WHERE")
+	for _, r := range sorted {
+		fmt.Fprintf(w, "  %-12s %-28s %10s  %s\n",
+			action(r.Recoverability), truncate(r.Name, 28), Bytes(r.Size()), where(r))
+	}
+
+	if len(drift) > 0 {
+		fmt.Fprintf(w, "\n  %d entries in inventory.yaml use superseded field names.\n", len(drift))
+		fmt.Fprintln(w, "  They are read correctly; the file is yours to edit and the tool will not touch it.")
+		fmt.Fprintln(w, "  Run `code-pantry drift` to see them.")
+	}
+	fmt.Fprintf(w, "\n  ledger generation %d\n", generation)
+}
+
+// where describes an item's copies, keeping the offline/absent distinction that
+// ADR-0004 insists on.
+func where(r ledger.Row) string {
+	if len(r.Copies) == 0 {
+		return "— not held anywhere"
+	}
+	var online, offline []string
+	for _, c := range r.Copies {
+		if c.TargetOnline {
+			online = append(online, c.TargetID)
+		} else {
+			offline = append(offline, c.TargetID)
+		}
+	}
+	var parts []string
+	if len(online) > 0 {
+		parts = append(parts, strings.Join(online, ", "))
+	}
+	for _, t := range offline {
+		parts = append(parts, t+" (offline)")
+	}
+	return strings.Join(parts, " · ")
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	if n <= 1 {
+		return s[:n]
+	}
+	return s[:n-1] + "…"
+}
+
+// Drift writes the superseded-vocabulary report.
+func Drift(w io.Writer, drift []model.Drift) {
+	if len(drift) == 0 {
+		fmt.Fprintln(w, "inventory.yaml uses current field names throughout.")
+		return
+	}
+	fmt.Fprintf(w, "%d uses of superseded vocabulary in inventory.yaml.\n\n", len(drift))
+	fmt.Fprintln(w, "These are read correctly and translated. Nothing is broken.")
+	fmt.Fprintln(w, "code-pantry does not rewrite inventory.yaml — it is your decision record,")
+	fmt.Fprintln(w, "and editing it is your call (docs/adr/0003).")
+	fmt.Fprintln(w)
+	current := ""
+	for _, d := range drift {
+		if d.Item != current {
+			fmt.Fprintf(w, "  %s\n", d.Item)
+			current = d.Item
+		}
+		fmt.Fprintf(w, "    %-16s %-34s → %s\n", d.Field, `"`+d.Old+`"`, d.New)
+	}
+}
+
+// DiscoveryView is a discovery as this package needs it. Declared here rather
+// than importing scan so the dependency direction stays one-way: render depends
+// on model and ledger, and nothing depends on render.
+type DiscoveryView struct {
+	RelPath        string
+	SizeBytes      int64
+	DetectedKind   model.Kind
+	Ignored        bool
+	SuggestedClass model.StorageClass
+	SuggestedRec   model.Recoverability
+}
+
+// Discoveries writes the unreviewed report.
+func Discoveries(w io.Writer, ds []DiscoveryView) {
+	var unreviewed, ignored int
+	var unreviewedBytes int64
+	for _, d := range ds {
+		if d.Ignored {
+			ignored++
+			continue
+		}
+		unreviewed++
+		unreviewedBytes += d.SizeBytes
+	}
+	if unreviewed == 0 {
+		fmt.Fprintf(w, "Nothing unreviewed. (%d ignored by rule.)\n", ignored)
+		return
+	}
+	fmt.Fprintf(w, "%d unreviewed item(s), %s — unknown commitments of disk space.\n\n",
+		unreviewed, Bytes(unreviewedBytes))
+	for _, d := range ds {
+		if d.Ignored {
+			continue
+		}
+		fmt.Fprintf(w, "  %-44s %10s  looks like: %s\n", truncate(d.RelPath, 44), Bytes(d.SizeBytes), d.DetectedKind)
+		fmt.Fprintf(w, "  %-44s %10s  suggested:  %s / %s\n", "", "", d.SuggestedClass, d.SuggestedRec)
+	}
+	fmt.Fprintf(w, "\n  These are proposals, not decisions. `code-pantry review` walks them.\n")
+	if ignored > 0 {
+		fmt.Fprintf(w, "  (%d further item(s) matched an ignore rule and are not listed.)\n", ignored)
+	}
+}

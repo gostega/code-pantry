@@ -81,8 +81,20 @@ func (inv *Inventory) ItemsWithDrift() ([]model.Item, []model.Drift) {
 func (inv *Inventory) itemsWithDrift() ([]model.Item, []model.Drift) {
 	out := make([]model.Item, 0, len(inv.Repos)+len(inv.Assets))
 	var drift []model.Drift
-	for _, group := range [][]model.Item{inv.Repos, inv.Assets} {
+	for groupIdx, group := range [][]model.Item{inv.Repos, inv.Assets} {
 		for _, it := range group {
+			// Being under `repos:` is a stronger signal than any URL heuristic.
+			// Most repository URLs have no .git suffix — github.com/ollama/ollama
+			// is the ordinary form — so inferring from the URL alone silently
+			// files half the inventory under the raw driver.
+			if groupIdx == 0 {
+				if it.Driver == "" {
+					it.Driver = model.DriverGit
+				}
+				if it.Kind == "" && it.Legacy.Class == "" {
+					it.Kind = model.KindSource
+				}
+			}
 			drift = append(drift, it.Normalise()...)
 			out = append(out, it)
 		}

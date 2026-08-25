@@ -1,0 +1,450 @@
+// Package app wires the pieces together: load intent, walk reality, reconcile
+// them in the ledger, render. Kept out of cmd/ so the commands are testable.
+package app
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/gostega/code-pantry/internal/config"
+	gitdriver "github.com/gostega/code-pantry/internal/drivers/git"
+	"github.com/gostega/code-pantry/internal/ledger"
+	"github.com/gostega/code-pantry/internal/model"
+	"github.com/gostega/code-pantry/internal/render"
+	"github.com/gostega/code-pantry/internal/scan"
+)
+
+// Pantry is one configured pantry: its settings, its curated inventory, its
+// roots and its ledger.
+type Pantry struct {
+	Settings  config.Settings
+	Inventory *config.Inventory
+	Roots     config.Roots
+	Drift     []model.Drift
+	Store     *ledger.Store
+
+	// RootNotes records where the inventory pins roots that are not being
+	// used, so the command can say so instead of silently diverging.
+	RootNotes []RootNote
+
+	// Ephemeral is set when the pantry directory does not exist and the ledger
+	// is in memory. Nothing is persisted; status still renders.
+	Ephemeral bool
+
+	// LocalTargetID is the id of the medium the pantry base sits on. Until M2
+	// introduces marker files, the base directory is treated as one implicit
+	// always-online target so that presence has somewhere to hang.
+	LocalTargetID string
+}
+
+// Paths within the pantry.
+func (p *Pantry) LedgerDB() string   { return filepath.Join(p.Roots.Manifests, "ledger.db") }
+func (p *Pantry) LedgerYAML() string { return filepath.Join(p.Roots.Manifests, "ledger.yaml") }
+func (p *Pantry) IndexHTML() string  { return filepath.Join(p.Roots.Manifests, "index.html") }
+func (p *Pantry) DiscoveredYAML() string {
+	return filepath.Join(p.Roots.Manifests, "inventory.discovered.yaml")
+}
+
+// Options configures how a pantry is opened.
+type Options struct {
+	SettingsPath  string
+	InventoryPath string
+	// Base overrides the root recorded in settings AND any absolute roots
+	// pinned in the inventory. Passing -base means "this pantry lives here",
+	// and half-honouring it would put the ledger in one place and the content
+	// in another.
+	Base string
+	// CreateDirs makes the manifests directory if it is missing. Read-only
+	// commands leave it false so that pointing at an unmounted medium reports
+	// that it is offline rather than silently creating an empty pantry on the
+	// mountpoint.
+	CreateDirs bool
+}
+
+// RootNote records a disagreement between where settings say the pantry is and
+// where the inventory pins its roots. Reported, never resolved silently — a
+// tool that quietly picks one is a tool that writes terabytes to a surprising
+// disk.
+type RootNote struct {
+	Field, InventorySays, Using string
+}
+
+// Open loads settings and inventory and opens the ledger.
+//
+// inventoryPath may be empty or absent, in which case the pantry runs on
+// discovery alone — a valid state, and the one a brand-new pantry is in.
+func Open(opts Options) (*Pantry, error) {
+	s, err := config.LoadSettings(opts.SettingsPath)
+	if err != nil {
+		return nil, err
+	}
+	if opts.Base != "" {
+		s.Base = opts.Base
+	}
+	p := &Pantry{Settings: s, Inventory: &config.Inventory{}, LocalTargetID: "local"}
+
+	if opts.InventoryPath != "" {
+		if inv, err := config.LoadInventory(opts.InventoryPath); err == nil {
+			p.Inventory = inv
+			_, p.Drift = inv.ItemsWithDrift()
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+
+	pinned := p.Inventory.Storage.Roots
+	if opts.Base != "" {
+		// An explicit -base relocates the whole pantry.
+		p.Roots = config.Roots{}.Resolve(s.Base)
+		p.RootNotes = compareRoots(pinned, p.Roots)
+	} else {
+		p.Roots = pinned.Resolve(s.Base)
+	}
+
+	if opts.CreateDirs {
+		if err := os.MkdirAll(p.Roots.Manifests, 0o755); err != nil {
+			return nil, fmt.Errorf("creating manifests directory: %w", err)
+		}
+	} else if _, err := os.Stat(p.Roots.Manifests); err != nil {
+		// Open the ledger in memory rather than refusing: status on a pantry
+		// that does not exist yet should say so, not fail to start.
+		st, err := ledger.Open(":memory:")
+		if err != nil {
+			return nil, err
+		}
+		p.Store = st
+		p.Ephemeral = true
+		return p, nil
+	}
+
+	st, err := ledger.Open(p.LedgerDB())
+	if err != nil {
+		return nil, err
+	}
+	p.Store = st
+	return p, nil
+}
+
+func compareRoots(pinned, using config.Roots) []RootNote {
+	var out []RootNote
+	for _, c := range []struct {
+		field, pin, use string
+	}{
+		{"source", pinned.Source, using.Source},
+		{"assets", pinned.Assets, using.Assets},
+		{"critical_assets", pinned.CriticalAssets, using.CriticalAssets},
+		{"manifests", pinned.Manifests, using.Manifests},
+	} {
+		if c.pin != "" && c.pin != c.use {
+			out = append(out, RootNote{Field: c.field, InventorySays: c.pin, Using: c.use})
+		}
+	}
+	return out
+}
+
+func (p *Pantry) Close() error { return p.Store.Close() }
+
+// Init creates the identifiable root folder and its subdirectories.
+//
+// Q14 asked for this explicitly. The README is what makes the folder
+// identifiable to a human rather than only to the tool.
+func (p *Pantry) Init() ([]string, error) {
+	var made []string
+	for _, d := range p.Roots.All() {
+		if _, err := os.Stat(d); os.IsNotExist(err) {
+			made = append(made, d)
+		}
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return made, err
+		}
+	}
+	readme := filepath.Join(p.Settings.Base, "README.txt")
+	if _, err := os.Stat(readme); os.IsNotExist(err) {
+		if err := os.WriteFile(readme, []byte(ledger.PantryReadme), 0o644); err != nil {
+			return made, err
+		}
+		made = append(made, readme)
+	}
+	return made, nil
+}
+
+// Reconcile loads the curated inventory into the ledger, reusing each item's
+// existing cid so a reload does not duplicate rows. inventory.yaml carries no
+// cids — ADR-0003 keeps the tool out of that file — so the ledger is where
+// identity is remembered.
+func (p *Pantry) Reconcile() (int, error) {
+	items := p.Inventory.Items()
+	for i := range items {
+		if cid, ok := p.Store.FindByName(items[i].Name); ok {
+			items[i].CID = cid
+		}
+		if err := p.Store.UpsertItem(items[i]); err != nil {
+			return i, err
+		}
+	}
+	if err := p.Store.UpsertTarget(model.NewCID(), p.LocalTargetID,
+		"pantry base "+p.Settings.Base, p.Settings.Base, true); err != nil {
+		return len(items), err
+	}
+	return len(items), nil
+}
+
+// ScanResult is what one scan pass found.
+type ScanResult struct {
+	Claimed     int
+	Discoveries []scan.Discovery
+	Errors      []error
+}
+
+// Scan walks the content roots and records what it finds.
+//
+// Manifests are excluded: a ledger that discovers itself is a lovely infinite
+// regress and a large one.
+func (p *Pantry) Scan() (ScanResult, error) {
+	var out ScanResult
+
+	claimedBy := map[string]string{}
+	for _, it := range p.Inventory.Items() {
+		claimedBy[it.RelPath()] = it.Name
+	}
+
+	opts := scan.Options{
+		MinSizeBytes:   p.Settings.Scan.MinSizeBytes,
+		HashLimitBytes: p.Settings.Scan.HashLimitBytes,
+		Ignore:         p.Inventory.Ignore,
+	}
+
+	for _, class := range []model.StorageClass{model.ClassSource, model.ClassAssets, model.ClassCritical} {
+		root := p.Roots.For(class)
+		// RelPath includes the class directory, so claims are keyed relative to
+		// the pantry base rather than to each root.
+		prefixed := map[string]string{}
+		for rel, name := range claimedBy {
+			if len(rel) > len(class.Dir()) && rel[:len(class.Dir())] == class.Dir() {
+				prefixed[rel[len(class.Dir())+1:]] = name
+			}
+		}
+		res := scan.Walk(root, prefixed, opts)
+		out.Errors = append(out.Errors, res.Errors...)
+		for _, d := range res.Discoveries {
+			// Re-key relative to the pantry base so a discovery's identity does
+			// not change if a root is later repointed at another disk.
+			d.RelPath = filepath.Join(class.Dir(), d.RelPath)
+			out.Discoveries = append(out.Discoveries, d)
+		}
+
+		for name, f := range res.Claimed {
+			out.Claimed++
+			cid, ok := p.Store.FindByName(name)
+			if !ok {
+				continue
+			}
+			if err := p.Store.RecordPresence(ledger.Presence{
+				CID: cid, TargetID: p.LocalTargetID,
+				Path: filepath.Join(class.Dir(), f.RelPath),
+				SizeBytes: f.SizeBytes, SHA256: f.SHA256,
+			}); err != nil {
+				out.Errors = append(out.Errors, err)
+			}
+		}
+	}
+	sort.Slice(out.Discoveries, func(i, j int) bool {
+		return out.Discoveries[i].SizeBytes > out.Discoveries[j].SizeBytes
+	})
+
+	// Discoveries belong in the ledger. The ledger is FACT — what is actually
+	// present — and a 4.7GB file is present whether or not anyone has ruled on
+	// it. Leaving them out would make the headline "unknown recoverability"
+	// figure permanently zero, which is the one number Q7 says matters most.
+	//
+	// What keeps them distinct from curated items is `classification`, not
+	// absence: unreviewed means nobody has decided, and ADR-0003's rule about
+	// not writing inventory.yaml is untouched by recording the fact here.
+	if err := p.recordDiscoveries(out.Discoveries); err != nil {
+		out.Errors = append(out.Errors, err)
+	}
+	return out, nil
+}
+
+// discoveryName derives a stable item name from a discovery's path, so that a
+// second scan updates the same ledger row rather than creating a new one each
+// time — which would also mint a fresh cid, and ADR-0008 says a cid is forever.
+func discoveryName(relPath string) string {
+	return "discovered:" + filepath.ToSlash(relPath)
+}
+
+func (p *Pantry) recordDiscoveries(ds []scan.Discovery) error {
+	for _, d := range ds {
+		name := discoveryName(d.RelPath)
+		it := model.Item{
+			Name:  name,
+			Kind:  d.DetectedKind,
+			Driver: model.DriverRaw,
+			// Deliberately NOT d.Suggested.Recoverability. The suggestion is a
+			// proposal for a human; the ledger records what is known, and what
+			// is known is that nobody has decided.
+			Recoverability: model.RecoverabilityUnknown,
+			Classification: model.Unreviewed,
+			Notes:          d.Reason,
+		}
+		if d.Ignored {
+			it.Classification = model.Ignored
+		}
+		it.StorageClass = d.Suggested.StorageClass
+		it.Normalise()
+		if cid, ok := p.Store.FindByName(name); ok {
+			it.CID = cid
+		}
+		if err := p.Store.UpsertItem(it); err != nil {
+			return err
+		}
+		if err := p.Store.RecordPresence(ledger.Presence{
+			CID: it.CID, TargetID: p.LocalTargetID,
+			Path: d.RelPath, SizeBytes: d.SizeBytes, SHA256: d.SHA256,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SyncResult is one sync pass.
+type SyncResult struct {
+	Results  []gitdriver.Result
+	Skipped  []string // items whose driver is not implemented in this build
+}
+
+// Sync fetches everything the inventory asks for that this build can fetch.
+//
+// One failure never fails the run (AGENTS.md principle 7): every item is
+// attempted and every result reported.
+func (p *Pantry) Sync(ctx context.Context, only string) SyncResult {
+	var out SyncResult
+	for _, it := range p.Inventory.Items() {
+		if only != "" && it.Name != only {
+			continue
+		}
+		if !it.Driver.Implemented() {
+			// ADR-0005: a deferred driver is a roadmap entry, not an error.
+			out.Skipped = append(out.Skipped,
+				fmt.Sprintf("%s (driver %q not implemented in this build)", it.Name, it.Driver))
+			continue
+		}
+		switch it.Driver {
+		case model.DriverGit:
+			dest := filepath.Join(p.Settings.Base, it.RelPath())
+			r := gitdriver.Sync(ctx, it.Source.URL, dest)
+			r.Name = it.Name
+			out.Results = append(out.Results, r)
+		case model.DriverRaw:
+			// raw downloads land in M1's second half; the item is inventoried
+			// and will be picked up by scan once its bytes exist.
+			out.Skipped = append(out.Skipped, it.Name+" (raw downloads not yet wired)")
+		}
+	}
+	return out
+}
+
+// Rows returns the ledger contents with a summary.
+func (p *Pantry) Rows() ([]ledger.Row, ledger.Summary, error) {
+	rows, err := p.Store.Rows()
+	if err != nil {
+		return nil, ledger.Summary{}, err
+	}
+	return rows, ledger.Summarise(rows), nil
+}
+
+// Flush bumps the generation and regenerates the derived surfaces. Called after
+// every mutating command so the text mirror and the static index never lag the
+// database (ADR-0002).
+func (p *Pantry) Flush() error {
+	if p.Ephemeral {
+		// Nothing to persist: the pantry directory does not exist yet.
+		return nil
+	}
+	gen, err := p.Store.Bump()
+	if err != nil {
+		return err
+	}
+	rows, err := p.Store.Rows()
+	if err != nil {
+		return err
+	}
+	return ledger.WriteMirror(p.LedgerYAML(), rows, gen)
+}
+
+// DiscoveryViews adapts scan discoveries for the renderer.
+func (r ScanResult) DiscoveryViews() []render.DiscoveryView {
+	out := make([]render.DiscoveryView, 0, len(r.Discoveries))
+	for _, d := range r.Discoveries {
+		out = append(out, render.DiscoveryView{
+			RelPath:        d.RelPath,
+			SizeBytes:      d.SizeBytes,
+			DetectedKind:   d.DetectedKind,
+			Ignored:        d.Ignored,
+			SuggestedClass: d.Suggested.StorageClass,
+			SuggestedRec:   d.Suggested.Recoverability,
+		})
+	}
+	return out
+}
+
+// WriteDiscovered regenerates inventory.discovered.yaml.
+//
+// ADR-0003: generated and disposable. It carries a `suggested:` block kept
+// strictly separate from the real fields, so a proposal is never mistaken for a
+// decision, and the header says plainly that pasting is the promotion step.
+func (p *Pantry) WriteDiscovered(res ScanResult) error {
+	if p.Ephemeral {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteString(`# code-pantry discoveries — GENERATED. Safe to delete; regenerated by scan.
+#
+# These are things found on disk that the curated inventory does not claim.
+# Nothing here has been decided. classification: unreviewed means exactly that.
+#
+# To adopt one, copy its block into inventory.yaml and edit it — replacing the
+# suggested: values with real ones. code-pantry does not write inventory.yaml
+# (docs/adr/0003): it is your decision record, and the reasons in it are the
+# most valuable thing about it.
+
+discovered:
+`)
+	if len(res.Discoveries) == 0 {
+		b.WriteString("  []\n")
+	}
+	for _, d := range res.Discoveries {
+		fmt.Fprintf(&b, "  - path: %s\n", d.Path)
+		fmt.Fprintf(&b, "    size_bytes: %d\n", d.SizeBytes)
+		if d.SHA256 != "" {
+			fmt.Fprintf(&b, "    sha256: %s\n", d.SHA256)
+		} else {
+			fmt.Fprintf(&b, "    sha256: null            # over the scan hash limit\n")
+		}
+		fmt.Fprintf(&b, "    detected_kind: %s\n", d.DetectedKind)
+		if d.Ignored {
+			fmt.Fprintf(&b, "    classification: ignored\n")
+			fmt.Fprintf(&b, "    reason: %q\n", d.Reason)
+		} else {
+			fmt.Fprintf(&b, "    classification: unreviewed\n")
+		}
+		fmt.Fprintf(&b, "    recoverability: unknown\n")
+		fmt.Fprintf(&b, "    discovered_at: %s\n", time.Now().UTC().Format(time.RFC3339))
+		fmt.Fprintf(&b, "    suggested:\n")
+		fmt.Fprintf(&b, "      kind: %s\n", d.Suggested.Kind)
+		fmt.Fprintf(&b, "      storage_class: %s\n", d.Suggested.StorageClass)
+		fmt.Fprintf(&b, "      recoverability: %s\n", d.Suggested.Recoverability)
+		fmt.Fprintf(&b, "    notes: null\n")
+	}
+	tmp := p.DiscoveredYAML() + ".tmp"
+	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p.DiscoveredYAML())
+}
