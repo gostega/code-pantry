@@ -1,0 +1,8 @@
+# Build output — the version stamp comes from git describe at build time
+# (house conventions §1), so a committed binary is always a stale claim about
+# which build it is.
+/bin/
+/dist/
+
+# Local pantry scratch
+*.tmp
