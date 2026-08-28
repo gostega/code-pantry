@@ -12,6 +12,12 @@ Meta-work lives in the private notes under [private notes], per house convention
   this"; read it before asking him anything.
 - **`code-pantry — design brief.html`** — the illustrated walkthrough of how the
   app works.
+- **`Personas/Persona - the maintainer (pantry keeper).md`** — a persona
+  walkthrough run 2026-08-28 against the spec before M1 completion; four modes
+  (curator, emergency operator, static-export reader, pressure-tester) with
+  spec gaps flagged in the maintainer comment slots (attach-trigger mechanism,
+  requires/provides entry path, whether the static export bakes in a
+  pressure-plan ranking).
 
 `thoughts/` in this repo holds the maintainer's own working notes (`unknown-assets-thoughts.md`,
 `package-managers.md`). He has marked them **non-authoritative** — ChatGPT output
