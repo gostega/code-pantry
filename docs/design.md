@@ -18,11 +18,18 @@ Meta-work lives in the private notes under [private notes], per house convention
   spec gaps flagged in the maintainer comment slots (attach-trigger mechanism,
   requires/provides entry path, whether the static export bakes in a
   pressure-plan ranking).
+- **`Design History/`** — where the app came from, and none of it authoritative.
+  `initial-spec.md` and `initial-spec-addition.md` are the original brief, still
+  written as `repo-cache` with the superseded single `class:` axis.
+  `thoughts/unknown-assets-thoughts.md` and `thoughts/package-managers.md` are
+  The maintainer's own working notes, marked **non-authoritative** — ChatGPT output he
+  found sensible — and adopted only where the grilling log says they were
+  adopted. ADR-0002, ADR-0003 and ADR-0005 came out of those two.
 
-`thoughts/` in this repo holds the maintainer's own working notes (`unknown-assets-thoughts.md`,
-`package-managers.md`). He has marked them **non-authoritative** — ChatGPT output
-he found sensible. They are adopted where the grilling log says they were adopted,
-not by default.
+All four moved out of the repo on 2026-08-29 by the test in house conventions §2:
+would a fresh agent need this open to write the next commit? No — what still
+binds from them is in `spec.md` and the ADRs, which is where a build session
+reads. Cite them by their private notes path if you need to; do not copy them back.
 
 ## Architecture at a glance
 

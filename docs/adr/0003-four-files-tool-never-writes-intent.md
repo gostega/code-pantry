@@ -1,7 +1,7 @@
 # 0003 — Four files, and the tool never writes the curated one
 
 ## Status
-Accepted — 2026-08-25 (The maintainer, grilling Q7, via `thoughts/unknown-assets-thoughts.md`)
+Accepted — 2026-08-25 (The maintainer, grilling Q7, via [private notes] History/thoughts/unknown-assets-thoughts.md`)
 
 ## Context
 `scan` finds a 4.7 GB file nobody told the tool about. Something has to happen to

@@ -6,3 +6,9 @@
 
 # Local pantry scratch
 *.tmp
+
+# Working notes belong in the private notes, not here (house conventions §2). The two
+# that were in this directory now live at
+# [private notes] History/thoughts/ — this line is a guard so they do
+# not drift back in, not a record that they are missing.
+thoughts/

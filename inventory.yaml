@@ -188,4 +188,5 @@ assets:
 
 # Deliberately NOT listed yet: the distro ISOs both of these exist to boot
 # (Debian, Proxmox, Alpine, SystemRescue, Clonezilla, memtest86+). They are the
-# bulk of the storage and belong in their own pass — see initial-spec.md §5.
+# bulk of the storage and belong in their own pass — see the original brief,
+# now at [private notes] History/initial-spec.md §5 in the private notes.
