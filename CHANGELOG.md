@@ -35,3 +35,38 @@ existing directory is non-destructive and will not overwrite a `README.txt` you
 have edited.
 
 ## Unreleased
+
+### Added
+- `sync` now fetches `raw` items — ISOs, release binaries, model weights, the
+  bulk of what a pantry actually holds. It downloads, checksums, stores and
+  retains: a file already on the shelf is kept rather than fetched again, and a
+  release that has moved on leaves the previous version in place.
+- `file_pattern` and `files` resolve against GitHub releases, including for an
+  asset that names only a `source_repo` and borrows that repo's release. Set
+  `GITHUB_TOKEN` to lift the sixty-calls-an-hour anonymous rate limit.
+- Items may declare `checksum: sha256:<hex>`. It is verified after download, and
+  a mismatch fails that item without failing the run. A checksum the tool cannot
+  parse is an error, never a silently skipped check.
+
+### Fixed
+- A checksum recorded in the ledger is no longer erased by a later observation
+  that did not compute one. `scan` skips hashing anything over its size limit, so
+  the previous behaviour stripped the sums off the largest and least replaceable
+  items in the pantry every time it ran.
+
+### Notes
+- A raw item is stored as a directory holding its files under their upstream
+  names, so the version stays visible in the filename on a drive being read with
+  no binary present. `scan` treats a claimed directory as one item rather than
+  filing each of its files as a separate unreviewed discovery.
+- Downloads land in a `.part` file and are renamed into place only once the whole
+  body has arrived and any declared checksum matches, so a truncated file can
+  never occupy an item's real path. An interrupted download resumes; a server
+  that ignores the range restarts cleanly rather than appending a second copy.
+- Nothing new deletes: a file already present that fails its declared checksum is
+  reported loudly and left exactly where it is.
+
+Upgrade: nothing to do. The first `sync` after this change will download the raw
+items your inventory already names — check `pressure-plan`'s absence and your
+free space before running it against a large inventory, since nothing has been
+fetching them until now.

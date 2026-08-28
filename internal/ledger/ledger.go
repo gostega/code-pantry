@@ -176,13 +176,22 @@ func (s *Store) FindByName(name string) (string, bool) {
 }
 
 // RecordPresence notes that an item's bytes were seen on a target.
+//
+// An observation that carries no checksum does NOT erase the one already
+// recorded. Plenty of honest observations have nothing to say about a checksum —
+// scan skips hashing anything over its size limit, and a routine sync does not
+// re-read a file it decided to retain — and treating "I did not look" as "there
+// is no checksum" would quietly strip the sums off the largest and least
+// replaceable items in the pantry. Keeping last-known-good state per item is the
+// failure model spec.md §10 asks for.
 func (s *Store) RecordPresence(p Presence) error {
 	_, err := s.db.Exec(`
 INSERT INTO presence (cid,target_id,path,size_bytes,sha256,last_seen)
 VALUES (?,?,?,?,?,?)
 ON CONFLICT(cid,target_id) DO UPDATE SET
   path=excluded.path, size_bytes=excluded.size_bytes,
-  sha256=excluded.sha256, last_seen=excluded.last_seen`,
+  sha256=CASE WHEN excluded.sha256 = '' THEN presence.sha256 ELSE excluded.sha256 END,
+  last_seen=excluded.last_seen`,
 		p.CID, p.TargetID, p.Path, p.SizeBytes, p.SHA256,
 		time.Now().UTC().Format(stamp))
 	return err

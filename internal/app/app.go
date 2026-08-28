@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/gostega/code-pantry/internal/config"
+	"github.com/gostega/code-pantry/internal/drivers"
 	gitdriver "github.com/gostega/code-pantry/internal/drivers/git"
+	rawdriver "github.com/gostega/code-pantry/internal/drivers/raw"
 	"github.com/gostega/code-pantry/internal/ledger"
 	"github.com/gostega/code-pantry/internal/model"
 	"github.com/gostega/code-pantry/internal/render"
@@ -40,6 +42,11 @@ type Pantry struct {
 	// introduces marker files, the base directory is treated as one implicit
 	// always-online target so that presence has somewhere to hang.
 	LocalTargetID string
+
+	// Raw is the raw driver. Exposed so a test can point it at a local server:
+	// nothing in this package's tests may reach the network, and a sync that
+	// silently did would be both slow and a liar about what it proved.
+	Raw rawdriver.Driver
 }
 
 // Paths within the pantry.
@@ -86,7 +93,12 @@ func Open(opts Options) (*Pantry, error) {
 	if opts.Base != "" {
 		s.Base = opts.Base
 	}
-	p := &Pantry{Settings: s, Inventory: &config.Inventory{}, LocalTargetID: "local"}
+	p := &Pantry{
+		Settings:      s,
+		Inventory:     &config.Inventory{},
+		LocalTargetID: "local",
+		Raw:           rawdriver.Driver{Token: os.Getenv("GITHUB_TOKEN")},
+	}
 
 	if opts.InventoryPath != "" {
 		if inv, err := config.LoadInventory(opts.InventoryPath); err == nil {
@@ -315,8 +327,8 @@ func (p *Pantry) recordDiscoveries(ds []scan.Discovery) error {
 
 // SyncResult is one sync pass.
 type SyncResult struct {
-	Results  []gitdriver.Result
-	Skipped  []string // items whose driver is not implemented in this build
+	Results []drivers.Result
+	Skipped []string // items whose driver is not implemented in this build
 }
 
 // Sync fetches everything the inventory asks for that this build can fetch.
@@ -325,7 +337,9 @@ type SyncResult struct {
 // attempted and every result reported.
 func (p *Pantry) Sync(ctx context.Context, only string) SyncResult {
 	var out SyncResult
-	for _, it := range p.Inventory.Items() {
+	items := p.Inventory.Items()
+
+	for _, it := range items {
 		if only != "" && it.Name != only {
 			continue
 		}
@@ -335,19 +349,72 @@ func (p *Pantry) Sync(ctx context.Context, only string) SyncResult {
 				fmt.Sprintf("%s (driver %q not implemented in this build)", it.Name, it.Driver))
 			continue
 		}
+		dest := filepath.Join(p.Settings.Base, it.RelPath())
+		var r drivers.Result
 		switch it.Driver {
 		case model.DriverGit:
-			dest := filepath.Join(p.Settings.Base, it.RelPath())
-			r := gitdriver.Sync(ctx, it.Source.URL, dest)
-			r.Name = it.Name
-			out.Results = append(out.Results, r)
+			r = gitdriver.Sync(ctx, it.Source.URL, dest)
 		case model.DriverRaw:
-			// raw downloads land in M1's second half; the item is inventoried
-			// and will be picked up by scan once its bytes exist.
-			out.Skipped = append(out.Skipped, it.Name+" (raw downloads not yet wired)")
+			r = p.Raw.Sync(ctx, rawdriver.Request{
+				Name:        it.Name,
+				URL:         rawSourceURL(it, items),
+				FilePattern: it.Source.FilePattern,
+				Files:       it.Source.Files,
+				Checksum:    it.Checksum,
+			}, dest)
+		}
+		r.Name = it.Name
+		out.Results = append(out.Results, r)
+
+		if err := p.recordSynced(it, r); err != nil {
+			out.Skipped = append(out.Skipped,
+				fmt.Sprintf("%s (ledger: %v)", it.Name, err))
 		}
 	}
 	return out
+}
+
+// rawSourceURL is where a raw item's bytes come from.
+//
+// An asset that declares only a file_pattern borrows the URL of the repo it
+// names in source_repo — ventoy-livecd-iso is written exactly that way in the
+// curated inventory, and the release it wants is Ventoy's. Guessing from the
+// item's name instead would be a coincidence, not a resolution.
+func rawSourceURL(it model.Item, all []model.Item) string {
+	if it.Source.URL != "" {
+		return it.Source.URL
+	}
+	if it.SourceRepo == "" {
+		return ""
+	}
+	for _, other := range all {
+		if other.Name == it.SourceRepo {
+			return other.Source.URL
+		}
+	}
+	return ""
+}
+
+// recordSynced puts what the driver learned into the ledger.
+//
+// Done here rather than left to the scan that follows because scan does not hash
+// anything over its size limit. Waiting for it would mean the 4 GB ISO the
+// driver just checksummed byte for byte ends up in the ledger with no checksum
+// at all — the one item where it matters most.
+func (p *Pantry) recordSynced(it model.Item, r drivers.Result) error {
+	if r.SizeBytes == 0 && r.SHA256 == "" {
+		// Nothing landed: a skip, or a failure before any bytes existed. Saying
+		// "present, zero bytes" would be worse than saying nothing.
+		return nil
+	}
+	cid, ok := p.Store.FindByName(it.Name)
+	if !ok {
+		return nil
+	}
+	return p.Store.RecordPresence(ledger.Presence{
+		CID: cid, TargetID: p.LocalTargetID, Path: it.RelPath(),
+		SizeBytes: r.SizeBytes, SHA256: r.SHA256,
+	})
 }
 
 // Rows returns the ledger contents with a summary.

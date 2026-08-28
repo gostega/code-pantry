@@ -255,3 +255,57 @@ func TestPantryReadmeTellsAStrangerWhatToSaveFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestAnObservationWithNoChecksumKeepsTheOneAlreadyRecorded(t *testing.T) {
+	// Plenty of honest observations have nothing to say about a checksum: scan
+	// skips hashing anything over its size limit, and a routine sync does not
+	// re-read a file it decided to retain. Treating "I did not look" as "there
+	// is no checksum" would strip the sums off the largest and least replaceable
+	// items in the pantry — exactly the ones worth having a sum for.
+	s := open(t)
+	it := model.Item{CID: model.NewCID(), Name: "proxmox-ve-iso",
+		Kind: model.KindISO, Driver: model.DriverRaw,
+		StorageClass: model.ClassCritical, Recoverability: model.NotRecoverable,
+		Classification: model.Managed}
+	if err := s.UpsertItem(it); err != nil {
+		t.Fatal(err)
+	}
+	const known = "ab12cd34"
+	if err := s.RecordPresence(Presence{CID: it.CID, TargetID: "local",
+		Path: "critical-assets/proxmox-ve-iso", SizeBytes: 1503238553, SHA256: known}); err != nil {
+		t.Fatal(err)
+	}
+	// A later scan sees the same file, declines to hash it, and says so by
+	// leaving the checksum blank.
+	if err := s.RecordPresence(Presence{CID: it.CID, TargetID: "local",
+		Path: "critical-assets/proxmox-ve-iso", SizeBytes: 1503238553}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Rows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || len(rows[0].Copies) != 1 {
+		t.Fatalf("expected one item with one copy, got %+v", rows)
+	}
+	if got := rows[0].Copies[0].SHA256; got != known {
+		t.Errorf("sha256 = %q, want the previously recorded %q", got, known)
+	}
+}
+
+func TestANewChecksumStillReplacesTheOldOne(t *testing.T) {
+	// The guard above must not turn into "checksums are write-once": a file that
+	// genuinely changed has to be recordable.
+	s := open(t)
+	it := model.Item{CID: model.NewCID(), Name: "thing", Kind: model.KindFile,
+		Driver: model.DriverRaw, StorageClass: model.ClassAssets,
+		Recoverability: model.RecoverabilityUnknown, Classification: model.Managed}
+	s.UpsertItem(it)
+	s.RecordPresence(Presence{CID: it.CID, TargetID: "local", Path: "assets/thing", SHA256: "old"})
+	s.RecordPresence(Presence{CID: it.CID, TargetID: "local", Path: "assets/thing", SHA256: "new"})
+
+	rows, _ := s.Rows()
+	if got := rows[0].Copies[0].SHA256; got != "new" {
+		t.Errorf("sha256 = %q, want new", got)
+	}
+}

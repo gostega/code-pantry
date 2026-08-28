@@ -13,22 +13,14 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/gostega/code-pantry/internal/drivers"
 )
 
-// Result is what one repository's sync did.
-type Result struct {
-	Name     string
-	Path     string
-	Action   string // "cloned", "updated", "unchanged", "failed", "skipped"
-	Err      error
-	Duration time.Duration
-}
-
-// OK reports whether the repository is usable after this run. A failed update
-// against an existing mirror is NOT fatal to the item: the old data is still
-// there and still good, which is the whole point of the pessimistic failure
-// model (AGENTS.md principle 7).
-func (r Result) OK() bool { return r.Err == nil || r.Action == "failed" && r.Path != "" }
+// Result is what one repository's sync did. An alias rather than its own type:
+// `sync` reports git and raw items in one list, and two near-identical structs
+// would mean converting between them on every line printed.
+type Result = drivers.Result
 
 // Sync clones or updates one bare mirror.
 //

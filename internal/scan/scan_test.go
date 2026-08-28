@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/gostega/code-pantry/internal/config"
+	"github.com/gostega/code-pantry/internal/digest"
 	"github.com/gostega/code-pantry/internal/model"
 )
 
@@ -133,13 +134,13 @@ func TestLargeFilesSkipHashingButAreStillFound(t *testing.T) {
 
 func TestDetectKind(t *testing.T) {
 	for name, want := range map[string]model.Kind{
-		"debian-13.iso":            model.KindISO,
-		"qwen-coder-7b.gguf":       model.KindModel,
-		"wikipedia_en_all.zim":     model.KindDataset,
+		"debian-13.iso":              model.KindISO,
+		"qwen-coder-7b.gguf":         model.KindModel,
+		"wikipedia_en_all.zim":       model.KindDataset,
 		"ventoy-1.1.17-linux.tar.gz": model.KindArchive,
-		"docker-ce_27_amd64.deb":   model.KindPackageSet,
-		"netboot.xyz.efi":          model.KindRelease,
-		"notes.txt":                model.KindFile,
+		"docker-ce_27_amd64.deb":     model.KindPackageSet,
+		"netboot.xyz.efi":            model.KindRelease,
+		"notes.txt":                  model.KindFile,
 	} {
 		if got := DetectKind(Found{Path: "/x/" + name}); got != want {
 			t.Errorf("%s → %s, want %s", name, got, want)
@@ -200,5 +201,89 @@ func TestUnreadableFileDoesNotLoseTheScan(t *testing.T) {
 	}
 	if !sawGood {
 		t.Error("one unreadable file must not lose the rest of the scan")
+	}
+}
+
+func TestAClaimedRawItemDirectoryIsOneRow(t *testing.T) {
+	// A raw item is a directory holding its files under their upstream names.
+	// Walking into it would file every asset as a separate unreviewed discovery
+	// and leave the item itself looking absent from its own pantry.
+	root := t.TempDir()
+	item := filepath.Join(root, "boot", "netbootxyz-boot-artifacts")
+	write(t, filepath.Join(item, "netboot.xyz.iso"), 9000)
+	write(t, filepath.Join(item, "netboot.xyz.efi"), 5000)
+	write(t, filepath.Join(item, "menus.tar.gz"), 6000)
+
+	claims := map[string]string{"boot/netbootxyz-boot-artifacts": "netbootxyz-boot-artifacts"}
+	res := Walk(root, claims, Options{})
+
+	if len(res.Discoveries) != 0 {
+		t.Errorf("a claimed item's files became %d discoveries: %+v",
+			len(res.Discoveries), res.Discoveries)
+	}
+	f, ok := res.Claimed["netbootxyz-boot-artifacts"]
+	if !ok {
+		t.Fatalf("the item was not recorded as present: %+v", res.Claimed)
+	}
+	if f.SizeBytes != 20000 {
+		t.Errorf("size = %d, want the whole directory's 20000", f.SizeBytes)
+	}
+	if f.SHA256 == "" {
+		t.Error("a claimed directory needs a digest, or the ledger has no checksum for it")
+	}
+}
+
+func TestAClaimedSingleFileItemDigestsToTheFilesOwnSum(t *testing.T) {
+	// The number a curator can check by hand against upstream's SHA256SUMS.
+	root := t.TempDir()
+	item := filepath.Join(root, "iso", "proxmox-ve-iso")
+	os.MkdirAll(item, 0o755)
+	os.WriteFile(filepath.Join(item, "proxmox-ve.iso"), []byte("iso bytes"), 0o644)
+
+	res := Walk(root, map[string]string{"iso/proxmox-ve-iso": "proxmox-ve-iso"}, Options{})
+	own, err := digest.File(filepath.Join(item, "proxmox-ve.iso"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Claimed["proxmox-ve-iso"].SHA256; got != own {
+		t.Errorf("digest = %s, want the file's own sum %s", got, own)
+	}
+}
+
+func TestPartialDownloadsAreNotCommitmentsOfDiskSpace(t *testing.T) {
+	// A .part file is the raw driver's working state: the next sync either
+	// finishes it or discards it, and until then it has never been verified as
+	// anything. Reporting it as an unreviewed discovery would ask the curator to
+	// rule on a fragment.
+	root := t.TempDir()
+	write(t, filepath.Join(root, "big.iso.part"), 9000)
+	write(t, filepath.Join(root, "real.iso"), 9000)
+
+	res := Walk(root, nil, Options{})
+	if len(res.Discoveries) != 1 {
+		t.Fatalf("expected only the finished iso, got %d: %+v", len(res.Discoveries), res.Discoveries)
+	}
+	if filepath.Base(res.Discoveries[0].Path) != "real.iso" {
+		t.Errorf("discovered %s", res.Discoveries[0].Path)
+	}
+}
+
+func TestAGitMirrorIsNotDigestedEvenWhenClaimed(t *testing.T) {
+	// A mirror's identity is its refs, not a checksum over its pack files, and
+	// hashing one on every scan would cost a great deal to learn nothing.
+	root := t.TempDir()
+	write(t, filepath.Join(root, "ventoy.git", "HEAD"), 64)
+	write(t, filepath.Join(root, "ventoy.git", "objects", "pack", "p.pack"), 5000)
+
+	res := Walk(root, map[string]string{"ventoy.git": "ventoy"}, Options{})
+	f, ok := res.Claimed["ventoy"]
+	if !ok {
+		t.Fatal("the mirror was not recorded as present")
+	}
+	if !f.IsGitDir {
+		t.Error("a claimed mirror lost its git-directory handling")
+	}
+	if f.SHA256 != "" {
+		t.Error("a git mirror was hashed")
 	}
 }

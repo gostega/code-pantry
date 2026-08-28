@@ -6,9 +6,6 @@
 package scan
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gostega/code-pantry/internal/config"
+	"github.com/gostega/code-pantry/internal/digest"
 	"github.com/gostega/code-pantry/internal/model"
 )
 
@@ -84,11 +82,39 @@ func Walk(root string, claimedBy map[string]string, opts Options) Result {
 			// A bare git mirror is one item, not a tree of loose objects.
 			// Descending into it would produce thousands of meaningless
 			// discoveries and hash the same bytes twice.
+			//
+			// Checked before the claimed-directory case below, because a mirror's
+			// path is claimed too and digesting a repository's loose objects
+			// would cost a great deal to learn nothing: a git mirror's identity
+			// is its refs, not a checksum over its pack files.
 			if strings.HasSuffix(path, ".git") {
 				f := Found{Path: path, RelPath: rel, IsGitDir: true, SizeBytes: dirSize(path)}
 				res.record(f, claimedBy, opts, rel)
 				return filepath.SkipDir
 			}
+			// A raw item is a directory holding its files under their upstream
+			// names, so a claimed directory is ONE row. Walking into it would
+			// file every asset as a separate unreviewed discovery and leave the
+			// item itself looking absent.
+			if _, claimed := claimedBy[rel]; claimed && rel != "." {
+				f := Found{Path: path, RelPath: rel, SizeBytes: dirSize(path)}
+				if opts.HashLimitBytes == 0 || f.SizeBytes <= opts.HashLimitBytes {
+					if sum, err := digest.OfDir(path); err == nil {
+						f.SHA256, f.Hashed = sum, true
+					} else {
+						res.Errors = append(res.Errors, err)
+					}
+				}
+				res.record(f, claimedBy, opts, rel)
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if digest.IsPartial(path) {
+			// An interrupted download, not a commitment of disk space anyone has
+			// to decide about. It is the raw driver's working state: the next
+			// sync either finishes it or discards it, and until then it has
+			// never been verified as anything.
 			return nil
 		}
 		info, err := d.Info()
@@ -103,7 +129,7 @@ func Walk(root string, claimedBy map[string]string, opts Options) Result {
 		}
 		f := Found{Path: path, RelPath: rel, SizeBytes: info.Size(), ModTime: info.ModTime()}
 		if opts.HashLimitBytes == 0 || info.Size() <= opts.HashLimitBytes {
-			if sum, err := hashFile(path); err == nil {
+			if sum, err := digest.File(path); err == nil {
 				f.SHA256, f.Hashed = sum, true
 			} else {
 				res.Errors = append(res.Errors, err)
@@ -194,23 +220,10 @@ func suggest(k model.Kind) Suggestion {
 	}
 }
 
-func hashFile(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
 func dirSize(root string) int64 {
 	var total int64
-	filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || digest.IsPartial(path) {
 			return nil
 		}
 		if info, err := d.Info(); err == nil {

@@ -2,6 +2,11 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -306,6 +311,184 @@ func TestDiscoveredFileSaysItIsGeneratedAndHowToPromote(t *testing.T) {
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("inventory.discovered.yaml is missing %q", want)
+		}
+	}
+}
+
+// rawServer stands in for GitHub so no app test reaches the network.
+func rawServer(t *testing.T, assets map[string][]byte) *httptest.Server {
+	t.Helper()
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/", func(w http.ResponseWriter, r *http.Request) {
+		type ghAsset struct {
+			Name string `json:"name"`
+			Size int64  `json:"size"`
+			URL  string `json:"browser_download_url"`
+		}
+		out := struct {
+			TagName string    `json:"tag_name"`
+			Assets  []ghAsset `json:"assets"`
+		}{TagName: "v1.1.17"}
+		for name, body := range assets {
+			out.Assets = append(out.Assets, ghAsset{
+				Name: name, Size: int64(len(body)), URL: srv.URL + "/dl/" + name})
+		}
+		json.NewEncoder(w).Encode(out)
+	})
+	mux.HandleFunc("/dl/", func(w http.ResponseWriter, r *http.Request) {
+		body, ok := assets[strings.TrimPrefix(r.URL.Path, "/dl/")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(body)
+	})
+	srv = httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestSyncDownloadsARawItemAndPutsItsChecksumInTheLedger(t *testing.T) {
+	body := []byte("the actual usable ventoy")
+	srv := rawServer(t, map[string][]byte{"ventoy-1.1.17-linux.tar.gz": body})
+
+	inv := `assets:
+  - name: ventoy-linux-tarball
+    kind: release
+    driver: raw
+    source:
+      url: ` + srv.URL + `/dl/ventoy-1.1.17-linux.tar.gz
+    group: infra/boot-media
+    storage_class: critical_assets
+    recoverability: not_recoverable_offline
+`
+	p := pantry(t, inv)
+	p.Raw.APIBase = srv.URL
+	p.Init()
+	p.Reconcile()
+
+	res := p.Sync(context.Background(), "")
+	if len(res.Results) != 1 || res.Results[0].Err != nil {
+		t.Fatalf("sync = %+v", res.Results)
+	}
+	// The bytes land under the item's storage class and group, with the upstream
+	// filename intact.
+	want := filepath.Join(p.Settings.Base, "critical-assets", "infra", "boot-media",
+		"ventoy-linux-tarball", "ventoy-1.1.17-linux.tar.gz")
+	if got, err := os.ReadFile(want); err != nil || string(got) != string(body) {
+		t.Fatalf("reading %s: %v", want, err)
+	}
+
+	h := sha256.Sum256(body)
+	rows, _, _ := p.Rows()
+	if len(rows) != 1 {
+		t.Fatalf("expected one row, got %d", len(rows))
+	}
+	if !rows[0].PresentOnline() {
+		t.Fatal("the downloaded item is not recorded as present")
+	}
+	if got := rows[0].Copies[0].SHA256; got != hex.EncodeToString(h[:]) {
+		t.Errorf("ledger sha256 = %q, want %q", got, hex.EncodeToString(h[:]))
+	}
+}
+
+func TestTheDownloadChecksumSurvivesAScanThatDeclinesToHash(t *testing.T) {
+	// The reason sync records presence itself rather than leaving it to the scan
+	// that follows: scan skips hashing anything over its size limit, so waiting
+	// for it would leave the largest items in the pantry with no checksum at all.
+	body := []byte("a large iso, notionally")
+	srv := rawServer(t, map[string][]byte{"big.iso": body})
+	inv := `assets:
+  - name: big-iso
+    kind: iso
+    driver: raw
+    source:
+      url: ` + srv.URL + `/dl/big.iso
+    storage_class: assets
+    recoverability: not_recoverable_offline
+`
+	p := pantry(t, inv)
+	p.Raw.APIBase = srv.URL
+	// One byte is enough to put every real file over the limit.
+	p.Settings.Scan.HashLimitBytes = 1
+	p.Init()
+	p.Reconcile()
+	p.Sync(context.Background(), "")
+	if _, err := p.Scan(); err != nil {
+		t.Fatal(err)
+	}
+
+	h := sha256.Sum256(body)
+	rows, _, _ := p.Rows()
+	if got := rows[0].Copies[0].SHA256; got != hex.EncodeToString(h[:]) {
+		t.Errorf("ledger sha256 = %q; the scan blanked what the download proved", got)
+	}
+}
+
+func TestARawAssetWithNoURLBorrowsItsSourceRepos(t *testing.T) {
+	// ventoy-livecd-iso is written exactly this way in the curated inventory:
+	// a file_pattern, no url, and a source_repo naming the repo whose release
+	// the pattern is meant to match against.
+	items := []model.Item{
+		{Name: "ventoy", Source: model.Source{URL: "https://github.com/ventoy/Ventoy.git"}},
+		{Name: "ventoy-livecd-iso", SourceRepo: "ventoy",
+			Source: model.Source{FilePattern: "ventoy-*-livecd.iso"}},
+		{Name: "orphan", SourceRepo: "nothing-by-that-name"},
+		{Name: "explicit", SourceRepo: "ventoy",
+			Source: model.Source{URL: "https://example.com/direct.iso"}},
+	}
+	for _, c := range []struct{ item, want string }{
+		{"ventoy-livecd-iso", "https://github.com/ventoy/Ventoy.git"},
+		{"orphan", ""},
+		// An item that states its own URL keeps it: source_repo is a fallback,
+		// not an override.
+		{"explicit", "https://example.com/direct.iso"},
+	} {
+		var it model.Item
+		for _, candidate := range items {
+			if candidate.Name == c.item {
+				it = candidate
+			}
+		}
+		if got := rawSourceURL(it, items); got != c.want {
+			t.Errorf("rawSourceURL(%s) = %q, want %q", c.item, got, c.want)
+		}
+	}
+}
+
+func TestAFailedRawDownloadIsReportedWithoutFailingTheRun(t *testing.T) {
+	// AGENTS.md principle 7, at the run level: the git mirror still syncs even
+	// though the raw item's upstream is not there.
+	srv := rawServer(t, map[string][]byte{})
+	inv := `assets:
+  - name: gone
+    kind: iso
+    driver: raw
+    source:
+      url: ` + srv.URL + `/dl/not-there.iso
+    storage_class: assets
+    recoverability: unknown
+  - name: also-gone
+    kind: iso
+    driver: raw
+    source:
+      url: ` + srv.URL + `/dl/also-not-there.iso
+    storage_class: assets
+    recoverability: unknown
+`
+	p := pantry(t, inv)
+	p.Raw.APIBase = srv.URL
+	p.Init()
+	p.Reconcile()
+
+	res := p.Sync(context.Background(), "")
+	if len(res.Results) != 2 {
+		t.Fatalf("one failure stopped the run: %+v", res.Results)
+	}
+	for _, r := range res.Results {
+		if r.Err == nil {
+			t.Errorf("%s: a 404 was reported as success", r.Name)
 		}
 	}
 }

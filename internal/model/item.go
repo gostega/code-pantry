@@ -42,7 +42,18 @@ type Item struct {
 	Provides []string `yaml:"provides,omitempty"`
 
 	// SourceRepo links an asset back to the source it could be rebuilt from.
+	// It also supplies a URL for an asset that declares none: several entries in
+	// the curated inventory carry only a file_pattern, and the release to match
+	// it against is the one belonging to the repo named here.
 	SourceRepo string `yaml:"source_repo,omitempty"`
+
+	// Checksum is the curator's declared sha256, written "sha256:<hex>" or as
+	// bare hex. Intent, not fact: the ledger records what was actually found,
+	// and the two disagreeing is information, never something to reconcile
+	// silently (AGENTS.md principle 2). It applies to an item that resolves to a
+	// single file — a multi-file item has several sums and one declared value
+	// cannot describe them.
+	Checksum string `yaml:"checksum,omitempty"`
 
 	Classification Classification `yaml:"classification,omitempty"`
 	Notes          string         `yaml:"notes,omitempty"`

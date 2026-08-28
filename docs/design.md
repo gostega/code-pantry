@@ -31,7 +31,9 @@ cmd/code-pantry          CLI entry, version stamp
 internal/model           item, target, enums, cid
 internal/config          settings.yaml, inventory.yaml, discovered — loaders only
 internal/ledger          SQLite store + plain-text mirror (ADR-0002)
+internal/digest          the one rule for "what is this item's sha256"
 internal/scan            walk, hash, detect, correlate, classify
+internal/drivers         the shared Result the CLI prints
 internal/drivers/git     mirror clone / remote update
 internal/drivers/raw     download, checksum, retain
 internal/render          terminal, static HTML, web UI
@@ -41,6 +43,47 @@ The dependency direction is one-way: `render` and `drivers` depend on `model` an
 `ledger`; nothing depends on `render`. `config` **only loads** — it has no writer
 for `inventory.yaml`, by construction, so ADR-0003's rule cannot be violated by
 accident.
+
+## A raw item is a directory, and it has one checksum
+
+Two decisions the `raw` driver forced, recorded here because the next session to
+touch `verify` or `place` will otherwise settle them differently.
+
+**A raw item's `RelPath` is a directory holding its files under their upstream
+names.** It cannot be a file: `RelPath` is computed from the inventory alone, and
+the name of the thing a `file_pattern` will match is not knowable without asking
+GitHub what this week's release is called. Making the directory the unit is also
+what keeps `ventoy-1.1.17-linux.tar.gz` legible on the drive — the version in the
+filename is how someone reading it with no binary knows which Ventoy they hold.
+A single-file item is not a special case; it is a directory with one file in it.
+
+The consequence is in `scan`: a claimed directory is **one** row. Without that,
+every asset of a five-file item files itself as a separate unreviewed discovery
+while the item it belongs to reads as absent.
+
+**One item, one sha256, by a rule both the driver and the scanner call.** The
+driver computes a digest as it downloads; a later scan recomputes it from disk.
+Two rules would mean every scan after a sync rewrote the ledger with a different
+checksum for a file nobody touched — the tool reporting corruption it invented.
+So `internal/digest` holds the rule and has exactly two callers:
+
+- **one file → that file's own sha256**, untouched. This is the number a curator
+  can check by eye against the `SHA256SUMS` upstream publishes, and wrapping it
+  in a manifest hash would make the only number anyone verifies by hand
+  unverifiable.
+- **several files → the sha256 of a sorted `<sum>  <name>` manifest**, so the
+  digest does not depend on what order a filesystem returns directory entries in.
+- **no files → empty**, not the digest of the empty manifest, which would make
+  "nothing here" look like something that had been checked.
+
+A digest is only reported when every file was accounted for on that run. The
+honest alternative — re-hashing the directory to be sure — reads every byte of
+the pantry on every sync, which for this archive means terabytes to confirm a
+number that has not changed. When the driver has nothing to say, it says nothing,
+and `RecordPresence` keeps the checksum it already had rather than blanking it.
+That last point is load-bearing: `scan` declines to hash anything over
+`hash_limit_bytes`, so treating "I did not look" as "there is no checksum" would
+strip the sums off precisely the largest and least replaceable items.
 
 ## Deliberate deviations from house conventions
 

@@ -207,14 +207,18 @@ func cmdSync(ctx context.Context, p *app.Pantry, item string) error {
 	}
 	res := p.Sync(ctx, item)
 	for _, r := range res.Results {
-		status := r.Action
 		if r.Err != nil {
-			// One failure never fails the run. The old mirror, if any, is
-			// untouched and still good.
+			// One failure never fails the run. Whatever was already on the
+			// shelf — a mirror, a previously downloaded release — is untouched
+			// and still good.
 			fmt.Printf("  %-10s %-28s %v\n", "FAILED", r.Name, r.Err)
 			continue
 		}
-		fmt.Printf("  %-10s %-28s %s\n", status, r.Name, r.Duration.Round(1e6))
+		size := ""
+		if r.SizeBytes > 0 {
+			size = render.Bytes(r.SizeBytes)
+		}
+		fmt.Printf("  %-10s %-28s %10s  %s\n", r.Action, r.Name, size, r.Duration.Round(1e6))
 	}
 	for _, s := range res.Skipped {
 		fmt.Printf("  %-10s %s\n", "skipped", s)
