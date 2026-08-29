@@ -192,8 +192,21 @@ func (p *Pantry) Init() ([]string, error) {
 func (p *Pantry) Reconcile() (int, error) {
 	items := p.Inventory.Items()
 	for i := range items {
-		if cid, ok := p.Store.FindByName(items[i].Name); ok {
-			items[i].CID = cid
+		// A declared cid IS the identity, and outranks the name — that is the
+		// entire reason ADR-0008 asks for one. Matching by name instead would
+		// mint a fresh cid the moment an item is renamed, orphaning its bytes
+		// and its history in the same move.
+		if !items[i].CIDDeclared {
+			if cid, ok := p.Store.FindByName(items[i].Name); ok {
+				items[i].CID = cid
+			}
+		} else if cid, ok := p.Store.FindByName(items[i].Name); ok && cid != items[i].CID {
+			// The ledger holds this name under a cid it minted before the
+			// curator wrote one down. Move the row onto the declared identity
+			// rather than colliding with it on the unique name index.
+			if err := p.Store.AdoptCID(cid, items[i].CID); err != nil {
+				return i, err
+			}
 		}
 		if err := p.Store.UpsertItem(items[i]); err != nil {
 			return i, err
@@ -210,7 +223,30 @@ func (p *Pantry) Reconcile() (int, error) {
 type ScanResult struct {
 	Claimed     int
 	Discoveries []scan.Discovery
+	Misplaced   []Misplacement
 	Errors      []error
+}
+
+// Misplacement is an item whose bytes are not where the inventory now says they
+// belong — the ordinary result of renaming, regrouping or reclassifying
+// something after it was fetched.
+//
+// It is reported and never acted on. Principle 2: the ledger is fact, the
+// inventory is intent, and the two disagreeing is information rather than
+// something to reconcile silently. Principle 4: nothing in this program moves or
+// removes data outside armed hard-mirror, and quietly relocating gigabytes
+// because a YAML field changed is exactly the surprise that rule exists to
+// prevent.
+type Misplacement struct {
+	Item      string
+	FoundAt   string // relative to the pantry base
+	Expected  string // the item's RelPath under its current classification
+	SizeBytes int64
+
+	// How the bytes were recognised: "ledger" when a presence row still
+	// records this path, "checksum" when the sha256 matches what the ledger
+	// recorded for the item. The second is what survives a rebuilt ledger.
+	Matched string
 }
 
 // Scan walks the content roots and records what it finds.
@@ -219,10 +255,44 @@ type ScanResult struct {
 // regress and a large one.
 func (p *Pantry) Scan() (ScanResult, error) {
 	var out ScanResult
+	items := p.Inventory.Items()
 
+	// Where the inventory says each item's bytes belong.
 	claimedBy := map[string]string{}
-	for _, it := range p.Inventory.Items() {
+	expected := map[string]string{}
+	byCID := map[string]string{}
+	for _, it := range items {
 		claimedBy[it.RelPath()] = it.Name
+		expected[it.Name] = it.RelPath()
+		byCID[it.CID] = it.Name
+	}
+
+	// ...and where the ledger last actually saw them, which is not always the
+	// same place. Renaming or reclassifying an item changes its RelPath without
+	// touching a byte on disk, and a scan that only knew the new path would file
+	// the old one as somebody else's file — counting the same gigabytes twice
+	// and then downloading them again.
+	knownSums := map[string]string{}
+	rows, err := p.Store.Rows()
+	if err != nil {
+		return out, err
+	}
+	for _, r := range rows {
+		name, curated := byCID[r.CID]
+		if !curated {
+			continue
+		}
+		for _, c := range r.Copies {
+			if c.TargetID != p.LocalTargetID {
+				continue
+			}
+			if c.Path != "" && c.Path != expected[name] {
+				claimedBy[c.Path] = name
+			}
+			if c.SHA256 != "" {
+				knownSums[c.SHA256] = name
+			}
+		}
 	}
 
 	opts := scan.Options{
@@ -231,6 +301,7 @@ func (p *Pantry) Scan() (ScanResult, error) {
 		Ignore:         p.Inventory.Ignore,
 	}
 
+	found := map[string][]scan.Found{}
 	for _, class := range []model.StorageClass{model.ClassSource, model.ClassAssets, model.ClassCritical} {
 		root := p.Roots.For(class)
 		// RelPath includes the class directory, so claims are keyed relative to
@@ -251,22 +322,67 @@ func (p *Pantry) Scan() (ScanResult, error) {
 		}
 
 		for name, f := range res.Claimed {
-			out.Claimed++
-			cid, ok := p.Store.FindByName(name)
-			if !ok {
-				continue
-			}
-			if err := p.Store.RecordPresence(ledger.Presence{
-				CID: cid, TargetID: p.LocalTargetID,
-				Path: filepath.Join(class.Dir(), f.RelPath),
-				SizeBytes: f.SizeBytes, SHA256: f.SHA256,
-			}); err != nil {
-				out.Errors = append(out.Errors, err)
-			}
+			f.RelPath = filepath.Join(class.Dir(), f.RelPath)
+			found[name] = append(found[name], f)
 		}
 	}
+
+	// Reconcile where the bytes are against where they were supposed to be.
+	// Done once, after every root has been walked, because an item that has
+	// moved between storage classes is found under a different root from the one
+	// its inventory entry now names.
+	for name, copies := range found {
+		out.Claimed++
+		at := copies[0]
+		for _, c := range copies {
+			if c.RelPath == expected[name] {
+				at = c // the bytes are where they should be; prefer that copy
+				break
+			}
+		}
+		cid, ok := p.Store.FindByName(name)
+		if !ok {
+			continue
+		}
+		if at.RelPath != expected[name] {
+			out.Misplaced = append(out.Misplaced, Misplacement{
+				Item: name, FoundAt: at.RelPath, Expected: expected[name],
+				SizeBytes: at.SizeBytes, Matched: "ledger",
+			})
+		}
+		// The presence row records where the bytes ACTUALLY are. The ledger is
+		// fact; recording the path the inventory wishes they were at would make
+		// it agree with intent by lying about reality.
+		if err := p.Store.RecordPresence(ledger.Presence{
+			CID: cid, TargetID: p.LocalTargetID, Path: at.RelPath,
+			SizeBytes: at.SizeBytes, SHA256: at.SHA256,
+		}); err != nil {
+			out.Errors = append(out.Errors, err)
+		}
+	}
+
+	// A discovery whose checksum matches an item the ledger already knows is not
+	// a discovery at all — it is that item's bytes, somewhere unexpected. This is
+	// the path that survives a ledger rebuilt from scratch against an existing
+	// disk, where no presence row remains to recognise the old location by.
+	kept := out.Discoveries[:0]
+	for _, d := range out.Discoveries {
+		if name, ok := knownSums[d.SHA256]; ok && d.SHA256 != "" {
+			out.Misplaced = append(out.Misplaced, Misplacement{
+				Item: name, FoundAt: d.RelPath, Expected: expected[name],
+				SizeBytes: d.SizeBytes, Matched: "checksum",
+			})
+			continue
+		}
+		kept = append(kept, d)
+	}
+	out.Discoveries = kept
+
 	sort.Slice(out.Discoveries, func(i, j int) bool {
 		return out.Discoveries[i].SizeBytes > out.Discoveries[j].SizeBytes
+	})
+	sort.Slice(out.Misplaced, func(i, j int) bool {
+		return out.Misplaced[i].Item < out.Misplaced[j].Item
 	})
 
 	// Discoveries belong in the ledger. The ledger is FACT — what is actually
@@ -349,6 +465,17 @@ func (p *Pantry) Sync(ctx context.Context, only string) SyncResult {
 				fmt.Sprintf("%s (driver %q not implemented in this build)", it.Name, it.Driver))
 			continue
 		}
+		if at, ok := p.bytesElsewhere(it); ok {
+			// Fetching now would download a second copy of something already on
+			// the shelf, and leave two. Moving it would be this program relocating
+			// data on its own initiative, which principle 4 does not allow. So it
+			// says what it found and does neither.
+			out.Results = append(out.Results, drivers.Result{
+				Name: it.Name, Path: at, Action: "misplaced",
+				Note: fmt.Sprintf("bytes are at %s, not %s — nothing fetched, nothing moved", at, it.RelPath()),
+			})
+			continue
+		}
 		dest := filepath.Join(p.Settings.Base, it.RelPath())
 		var r drivers.Result
 		switch it.Driver {
@@ -372,6 +499,24 @@ func (p *Pantry) Sync(ctx context.Context, only string) SyncResult {
 		}
 	}
 	return out
+}
+
+// bytesElsewhere reports that an item's bytes are already held, under a path
+// its inventory entry no longer names — the state left behind by a rename or a
+// reclassification. The file is checked for, not merely remembered: a ledger row
+// pointing at something deleted since is a memory, not a copy.
+func (p *Pantry) bytesElsewhere(it model.Item) (string, bool) {
+	if p.Ephemeral {
+		return "", false
+	}
+	pr, ok := p.Store.PresenceAt(it.CID, p.LocalTargetID)
+	if !ok || pr.Path == "" || pr.Path == it.RelPath() {
+		return "", false
+	}
+	if _, err := os.Stat(filepath.Join(p.Settings.Base, pr.Path)); err != nil {
+		return "", false
+	}
+	return pr.Path, true
 }
 
 // rawSourceURL is where a raw item's bytes come from.
@@ -443,6 +588,18 @@ func (p *Pantry) Flush() error {
 		return err
 	}
 	return ledger.WriteMirror(p.LedgerYAML(), rows, gen)
+}
+
+// MisplacementViews adapts misplacements for the renderer.
+func (r ScanResult) MisplacementViews() []render.MisplacementView {
+	out := make([]render.MisplacementView, 0, len(r.Misplaced))
+	for _, m := range r.Misplaced {
+		out = append(out, render.MisplacementView{
+			Item: m.Item, FoundAt: m.FoundAt, Expected: m.Expected,
+			Matched: m.Matched, SizeBytes: m.SizeBytes,
+		})
+	}
+	return out
 }
 
 // DiscoveryViews adapts scan discoveries for the renderer.

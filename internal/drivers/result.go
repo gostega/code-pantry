@@ -27,6 +27,11 @@ type Result struct {
 	// ISOs and the model weights — with no checksum in the ledger at all.
 	SizeBytes int64
 	SHA256    string
+
+	// Note carries a sentence for the operator when the action alone does not
+	// explain itself — "misplaced" being the case that prompted it, where what
+	// matters is which two paths disagree.
+	Note string
 }
 
 // OK reports whether the item is usable after this run.

@@ -197,6 +197,51 @@ ON CONFLICT(cid,target_id) DO UPDATE SET
 	return err
 }
 
+// PresenceAt returns where an item's bytes were last seen on one target.
+//
+// The path is what makes a relocation detectable: an item that has been renamed
+// or reclassified has a new RelPath, and comparing the two is how the tool
+// notices the bytes did not move with the decision.
+func (s *Store) PresenceAt(cid, targetID string) (Presence, bool) {
+	var p Presence
+	var seen string
+	err := s.db.QueryRow(`
+SELECT cid,target_id,path,size_bytes,sha256,last_seen
+FROM presence WHERE cid = ? AND target_id = ?`, cid, targetID).
+		Scan(&p.CID, &p.TargetID, &p.Path, &p.SizeBytes, &p.SHA256, &seen)
+	if err != nil {
+		return Presence{}, false
+	}
+	p.LastSeen, _ = time.Parse(stamp, seen)
+	return p, true
+}
+
+// AdoptCID moves an item's ledger row, and its copies, onto the cid the curated
+// inventory declares for it.
+//
+// This is not a cid changing, which ADR-0008 forbids. It is the ledger learning
+// an identity it never had: a cid minted here as a placeholder for an item whose
+// file declared none is exactly that — a stand-in — and when the curator writes
+// the real one down, the placeholder gives way to it. A declared cid is the
+// identity; anything this package invented is a guess at one.
+func (s *Store) AdoptCID(from, to string) error {
+	if from == to {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE items SET cid = ? WHERE cid = ?`, to, from); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE presence SET cid = ? WHERE cid = ?`, to, from); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // UpsertTarget records a medium and whether it is reachable right now.
 func (s *Store) UpsertTarget(cid, id, label, root string, online bool) error {
 	n := 0

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gostega/code-pantry/internal/config"
+	"github.com/gostega/code-pantry/internal/ledger"
 	"github.com/gostega/code-pantry/internal/model"
 )
 
@@ -490,5 +493,233 @@ func TestAFailedRawDownloadIsReportedWithoutFailingTheRun(t *testing.T) {
 		if r.Err == nil {
 			t.Errorf("%s: a 404 was reported as success", r.Name)
 		}
+	}
+}
+
+// movementPantry builds a pantry holding one downloaded raw item, and returns a
+// function that rewrites the inventory so the item can be moved about.
+func movementPantry(t *testing.T, body []byte) (*Pantry, func(inv string)) {
+	t.Helper()
+	srv := rawServer(t, map[string][]byte{"thing-1.0.iso": body})
+	base := t.TempDir()
+	invPath := filepath.Join(base, "inv.yaml")
+
+	// A declared cid, as the real inventory.yaml carries. ADR-0008 says it is
+	// the identity, so it has to survive everything done to the item below.
+	const head = `assets:
+  - cid: 01M0V7S977GGHYB36KX006K988
+    name: rescue-iso
+    kind: iso
+    driver: raw
+    source:
+      url: %s/dl/thing-1.0.iso
+`
+	rewrite := func(tail string) {
+		if err := os.WriteFile(invPath,
+			[]byte(fmt.Sprintf(head, srv.URL)+tail), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rewrite("    storage_class: assets\n    recoverability: unknown\n")
+
+	open := func() *Pantry {
+		p, err := Open(Options{Base: base, InventoryPath: invPath, CreateDirs: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Raw.APIBase = srv.URL
+		return p
+	}
+	p := open()
+	t.Cleanup(func() { p.Close() })
+	p.Init()
+	p.Reconcile()
+	if res := p.Sync(context.Background(), ""); res.Results[0].Err != nil {
+		t.Fatal(res.Results[0].Err)
+	}
+
+	// Reload after each inventory rewrite, the way a fresh command invocation
+	// would — holding a stale Inventory in memory would test nothing.
+	reload := func(tail string) {
+		rewrite(tail)
+		inv, err := config.LoadInventory(invPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Inventory = inv
+		if _, err := p.Reconcile(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return p, reload
+}
+
+func TestReclassifyingAnItemDoesNotDoubleCountOrRefetchIt(t *testing.T) {
+	// The bug this was filed for: one 781 KiB file became two ledger rows,
+	// 1.5 MiB "tracked", two copies on disk and a duplicate download, because
+	// scan matched claims by path and RelPath is derived from storage_class.
+	body := []byte(strings.Repeat("iso bytes ", 200))
+	p, reload := movementPantry(t, body)
+
+	reload("    storage_class: critical_assets\n    recoverability: not_recoverable_offline\n")
+	res, err := p.Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(res.Discoveries) != 0 {
+		t.Errorf("the item's own bytes were re-discovered as somebody else's: %+v", res.Discoveries)
+	}
+	if len(res.Misplaced) != 1 {
+		t.Fatalf("expected one misplacement, got %+v", res.Misplaced)
+	}
+	m := res.Misplaced[0]
+	if m.FoundAt != "assets/rescue-iso" || m.Expected != "critical-assets/rescue-iso" {
+		t.Errorf("misplacement = %+v", m)
+	}
+
+	rows, sum, err := p.Rows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected one ledger row, got %d: %+v", len(rows), rows)
+	}
+	if sum.TotalBytes != int64(len(body)) {
+		t.Errorf("total = %d bytes, want %d — the same file counted twice",
+			sum.TotalBytes, len(body))
+	}
+
+	// And a sync must not fetch a second copy of something already held.
+	sync := p.Sync(context.Background(), "")
+	if len(sync.Results) != 1 || sync.Results[0].Action != "misplaced" {
+		t.Fatalf("sync = %+v, want a single misplaced result", sync.Results)
+	}
+	if sync.Results[0].Note == "" {
+		t.Error("a misplaced result must say which two paths disagree")
+	}
+	var isos int
+	filepath.WalkDir(p.Settings.Base, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".iso") {
+			isos++
+		}
+		return nil
+	})
+	if isos != 1 {
+		t.Errorf("%d copies of the iso on disk; sync downloaded it again", isos)
+	}
+}
+
+func TestRenamingAnItemKeepsItsDeclaredCID(t *testing.T) {
+	// ADR-0008: a cid is forever, and the point of writing one down is that the
+	// item stays identifiable after a rename. Matching by name instead minted a
+	// fresh cid and orphaned the bytes and the history together.
+	p, reload := movementPantry(t, []byte(strings.Repeat("x", 5000)))
+	before, _, err := p.Rows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := before[0].CID
+
+	reload("    storage_class: assets\n    recoverability: unknown\n    notes: renamed\n")
+	// Same file, new name.
+	inv := p.Inventory
+	inv.Assets[0].Name = "rescue-image"
+	if _, err := p.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	rows, _, err := p.Rows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("the rename created a second ledger row: %d rows", len(rows))
+	}
+	if rows[0].CID != original {
+		t.Errorf("cid changed on rename: %s -> %s", original, rows[0].CID)
+	}
+	if rows[0].Name != "rescue-image" {
+		t.Errorf("name = %q, want rescue-image", rows[0].Name)
+	}
+}
+
+func TestRegroupingAnItemIsReportedNotActedOn(t *testing.T) {
+	// Principle 4: nothing in this program relocates data on its own initiative.
+	// A YAML field changing must never move gigabytes.
+	p, reload := movementPantry(t, []byte(strings.Repeat("y", 5000)))
+	reload("    storage_class: assets\n    recoverability: unknown\n    group: infra/boot-media\n")
+
+	res, err := p.Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Misplaced) != 1 {
+		t.Fatalf("expected the regroup to be reported, got %+v", res.Misplaced)
+	}
+	if res.Misplaced[0].Expected != "assets/infra/boot-media/rescue-iso" {
+		t.Errorf("expected path = %q", res.Misplaced[0].Expected)
+	}
+	// The bytes are exactly where they were. The tool moved nothing.
+	if _, err := os.Stat(filepath.Join(p.Settings.Base, "assets", "rescue-iso")); err != nil {
+		t.Error("the tool relocated the item's bytes by itself")
+	}
+}
+
+func TestBytesAreRecognisedByChecksumWhenTheLedgerHasForgotten(t *testing.T) {
+	// The path that survives a ledger rebuilt from scratch against an existing
+	// disk: no presence row remains to recognise the old location by, so the
+	// only handle left is the checksum.
+	body := []byte(strings.Repeat("z", 6000))
+	p, reload := movementPantry(t, body)
+
+	sum := sha256.Sum256(body)
+	// Rebuild the ledger's knowledge as though only the checksum survived:
+	// record the item at a path that no longer exists, as a stale memory.
+	reload("    storage_class: critical_assets\n    recoverability: not_recoverable_offline\n")
+	rows, _, _ := p.Rows()
+	if err := p.Store.RecordPresence(ledger.Presence{
+		CID: rows[0].CID, TargetID: p.LocalTargetID,
+		Path: "critical-assets/somewhere-else", SHA256: hex.EncodeToString(sum[:]),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Discoveries) != 0 {
+		t.Errorf("bytes with a known checksum were filed as unreviewed: %+v", res.Discoveries)
+	}
+	if len(res.Misplaced) == 0 {
+		t.Fatal("the checksum match was not reported as a misplacement")
+	}
+}
+
+func TestMovingTheBytesYourselfResolvesTheMisplacement(t *testing.T) {
+	// The report has to be actionable, and acting on it has to end it.
+	p, reload := movementPantry(t, []byte(strings.Repeat("w", 5000)))
+	reload("    storage_class: critical_assets\n    recoverability: not_recoverable_offline\n")
+	if res, _ := p.Scan(); len(res.Misplaced) != 1 {
+		t.Fatalf("setup: expected a misplacement, got %+v", res.Misplaced)
+	}
+	os.MkdirAll(filepath.Join(p.Settings.Base, "critical-assets"), 0o755)
+	if err := os.Rename(
+		filepath.Join(p.Settings.Base, "assets", "rescue-iso"),
+		filepath.Join(p.Settings.Base, "critical-assets", "rescue-iso")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Misplaced) != 0 {
+		t.Errorf("still misplaced after the move: %+v", res.Misplaced)
+	}
+	if len(res.Discoveries) != 0 {
+		t.Errorf("the moved bytes became a discovery: %+v", res.Discoveries)
+	}
+	rows, _, _ := p.Rows()
+	if rows[0].Copies[0].Path != "critical-assets/rescue-iso" {
+		t.Errorf("ledger path = %q, want the new location", rows[0].Copies[0].Path)
 	}
 }

@@ -203,3 +203,42 @@ func Discoveries(w io.Writer, ds []DiscoveryView) {
 		fmt.Fprintf(w, "  (%d further item(s) matched an ignore rule and are not listed.)\n", ignored)
 	}
 }
+
+// MisplacementView is one item whose bytes are not where the inventory now
+// places them, adapted for the renderer.
+type MisplacementView struct {
+	Item, FoundAt, Expected, Matched string
+	SizeBytes                        int64
+}
+
+// Misplacements reports bytes that did not move when a decision about them did.
+//
+// It is deliberately loud and deliberately inert. Renaming or reclassifying an
+// item is a normal thing to do and costs nothing on disk, but until someone
+// moves the files the pantry holds them under a path its own inventory no longer
+// names — and the tool will not move them, because principle 4 permits exactly
+// one code path to relocate data and this is not it.
+func Misplacements(w io.Writer, ms []MisplacementView) {
+	if len(ms) == 0 {
+		return
+	}
+	var total int64
+	for _, m := range ms {
+		total += m.SizeBytes
+	}
+	fmt.Fprintf(w, "\n  %d item(s) are not where the inventory now places them — %s\n",
+		len(ms), Bytes(total))
+	fmt.Fprintf(w, "  Nothing was moved. These bytes are held; they are just filed elsewhere.\n\n")
+	for _, m := range ms {
+		fmt.Fprintf(w, "  %-24s %10s\n", m.Item, Bytes(m.SizeBytes))
+		fmt.Fprintf(w, "      on disk at  %s\n", m.FoundAt)
+		fmt.Fprintf(w, "      filed under %s\n", m.Expected)
+		if m.Matched == "checksum" {
+			fmt.Fprintf(w, "      (recognised by checksum, not by the ledger)\n")
+		}
+	}
+	fmt.Fprintf(w, "\n  To adopt the new location, move them yourself:\n")
+	for _, m := range ms {
+		fmt.Fprintf(w, "    mv %s %s\n", m.FoundAt, m.Expected)
+	}
+}

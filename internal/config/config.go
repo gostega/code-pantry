@@ -95,7 +95,13 @@ func (inv *Inventory) itemsWithDrift() ([]model.Item, []model.Drift) {
 					it.Kind = model.KindSource
 				}
 			}
+			// Whether the file spelled out a cid can only be known here, before
+			// Normalise mints one for an item that did not. Downstream it is the
+			// difference between an identity that survives a rename and a
+			// placeholder that does not.
+			declared := it.CID != ""
 			drift = append(drift, it.Normalise()...)
+			it.CIDDeclared = declared
 			out = append(out, it)
 		}
 	}

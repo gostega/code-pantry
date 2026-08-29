@@ -193,6 +193,7 @@ func cmdScan(p *app.Pantry) error {
 		return err
 	}
 	fmt.Println("  wrote", p.DiscoveredYAML())
+	render.Misplacements(os.Stdout, res.MisplacementViews())
 	fmt.Println()
 	printDiscoveries(res)
 	return p.Flush()
@@ -219,6 +220,9 @@ func cmdSync(ctx context.Context, p *app.Pantry, item string) error {
 			size = render.Bytes(r.SizeBytes)
 		}
 		fmt.Printf("  %-10s %-28s %10s  %s\n", r.Action, r.Name, size, r.Duration.Round(1e6))
+		if r.Note != "" {
+			fmt.Printf("  %-10s   %s\n", "", r.Note)
+		}
 	}
 	for _, s := range res.Skipped {
 		fmt.Printf("  %-10s %s\n", "skipped", s)

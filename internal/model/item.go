@@ -58,6 +58,16 @@ type Item struct {
 	Classification Classification `yaml:"classification,omitempty"`
 	Notes          string         `yaml:"notes,omitempty"`
 
+	// CIDDeclared records that the cid above came from the curated file rather
+	// than being minted by Normalise. It is the difference between an identity
+	// and a guess at one: a declared cid survives a rename, which is the whole
+	// reason ADR-0008 exists, while a minted one is only ever a stand-in until
+	// the curator writes the real one down.
+	//
+	// Set by the loader, not by Normalise — only the loader ever sees the item
+	// as the file spelled it, and Normalise has to stay idempotent.
+	CIDDeclared bool `yaml:"-"`
+
 	// Legacy carries the pre-rename spellings so the tool can read the maintainer's
 	// curated inventory.yaml without rewriting it. See legacy.go.
 	Legacy LegacyFields `yaml:",inline"`
