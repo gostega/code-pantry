@@ -24,10 +24,12 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gostega/code-pantry/internal/digest"
 	"github.com/gostega/code-pantry/internal/drivers"
+	"github.com/gostega/code-pantry/internal/model"
 )
 
 // Request is one item's worth of instruction, lifted out of the inventory.
@@ -327,7 +329,15 @@ func (d Driver) download(ctx context.Context, a asset, part string) error {
 		f.Close()
 		// The partial stays: those bytes are good as far as they go, and the
 		// next run resumes from them.
-		return err
+		//
+		// A full disk is the exception worth explaining rather than deleting
+		// for. Keeping the fragment is still right — free space elsewhere and
+		// the resume is worth having — but it is also now the thing occupying
+		// the last of the disk, and nothing else in the pantry can proceed until
+		// somebody deals with it. Principle 4 says this program does not remove
+		// data to tidy up, so it says exactly what is there and what the two
+		// ways out are.
+		return outOfSpace(err, part)
 	}
 	// Flush before the rename that follows. A survival tool that leaves a
 	// zero-length file under the item's real name after a power cut has told a
@@ -337,6 +347,23 @@ func (d Driver) download(ctx context.Context, a asset, part string) error {
 		return err
 	}
 	return f.Close()
+}
+
+// outOfSpace turns ENOSPC into something worth reading on a bad day.
+//
+// "no space left on device" alone leaves an operator hunting for a file they do
+// not know exists, on a disk with no room to do anything else.
+func outOfSpace(err error, part string) error {
+	if !errors.Is(err, syscall.ENOSPC) {
+		return err
+	}
+	held := "the partial download"
+	if fi, statErr := os.Stat(part); statErr == nil {
+		held = model.Bytes(fi.Size()) + " of partial download"
+	}
+	return fmt.Errorf("no space left on device: %s is held at %s — "+
+		"delete it to reclaim that space, or free space elsewhere and sync again to resume it",
+		held, part)
 }
 
 // syncDir flushes a directory entry so a rename survives a power cut. Failure is

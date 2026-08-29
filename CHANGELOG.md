@@ -49,6 +49,16 @@ have edited.
   parse is an error, never a silently skipped check.
 
 ### Fixed
+- Renaming, regrouping or reclassifying an item no longer orphans its bytes. It
+  was producing two ledger rows, a doubled space figure and a duplicate download
+  from a single file, while reporting "0 inventoried items found on disk" and
+  the item as present in the same breath. A declared `cid` now outranks the name
+  when reconciling, and `scan` recognises bytes at a previously recorded path —
+  or by checksum when the ledger has forgotten. Nothing is moved for you: the
+  disagreement is reported with both paths and the `mv` commands.
+- Running out of disk mid-download now names the partial file, its size, and
+  both ways out, instead of passing through "no space left on device" and
+  leaving you to find a fragment you did not know existed.
 - A checksum recorded in the ledger is no longer erased by a later observation
   that did not compute one. `scan` skips hashing anything over its size limit, so
   the previous behaviour stripped the sums off the largest and least replaceable

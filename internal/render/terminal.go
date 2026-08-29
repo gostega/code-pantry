@@ -13,26 +13,10 @@ import (
 	"github.com/gostega/code-pantry/internal/model"
 )
 
-// Bytes formats a size the way someone deciding what to delete wants to read
-// it: two significant figures is plenty, and the unit matters more than the
-// digits.
-func Bytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for m := n / unit; m >= unit && exp < 5; m /= unit {
-		div *= unit
-		exp++
-	}
-	v := float64(n) / float64(div)
-	format := "%.1f %ciB"
-	if v >= 10 {
-		format = "%.0f %ciB"
-	}
-	return fmt.Sprintf(format, v, "KMGTPE"[exp])
-}
+// Bytes formats a size for a human deciding what to delete. It lives in model
+// because the drivers need it too, and internal/drivers must not depend on this
+// package — the dependency direction in docs/design.md is one way.
+var Bytes = model.Bytes
 
 // action is the one-word verdict shown against an item: what you should do with
 // it when space runs short.

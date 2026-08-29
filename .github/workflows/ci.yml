@@ -10,4 +10,33 @@ jobs:
       - run: make vet
       # ADR-0001 — a cgo dependency would break the survival-binary guarantee.
       - run: make check-cgo
+
+      # A real, genuinely full filesystem for the ENOSPC tests. They fall back to
+      # `unshare -Ur -m` locally, but Ubuntu 24.04's AppArmor can refuse
+      # unprivileged user namespaces — and a test that silently skips in CI is a
+      # test nobody is running. Runners have passwordless sudo, so here we just
+      # mount one and name it.
+      - name: mount a small filesystem for the hostile-disk tests
+        run: |
+          sudo mkdir -p /mnt/cp-small
+          sudo mount -t tmpfs -o size=8m tmpfs /mnt/cp-small
+          sudo chown "$USER" /mnt/cp-small
+          df -h /mnt/cp-small
+
+      # CODE_PANTRY_NET_TESTS is deliberately NOT set: the live GitHub test stays
+      # opt-in. A survival tool's suite must pass with no internet, and sixty
+      # anonymous API calls an hour is not a budget to spend on every push.
       - run: make test
+        env:
+          CODE_PANTRY_SMALL_FS: /mnt/cp-small
+
+      # Prove the hostile-disk tests actually ran rather than skipping quietly.
+      - name: the full-disk tests must not have skipped
+        env:
+          CODE_PANTRY_SMALL_FS: /mnt/cp-small
+        run: |
+          out=$(CGO_ENABLED=0 go test ./internal/app/ -run 'FullDisk|LedgerSurvives' -v)
+          echo "$out"
+          echo "$out" | grep -q -- '--- SKIP' && { echo "::error::the hostile-disk tests skipped in CI"; exit 1; }
+          echo "$out" | grep -q -- '--- PASS: TestAFullDiskDoesNotCostYouTheLedger' || exit 1
+          echo "$out" | grep -q -- '--- PASS: TestTheLedgerSurvivesEnospcIntact' || exit 1
