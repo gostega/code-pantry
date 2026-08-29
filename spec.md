@@ -205,6 +205,9 @@ accepts:
   labels: [critical-doc, bootstrap]
   where: recoverability == not_recoverable_offline && size < 5G
 
+role: replica       # pantry | replica   (only one medium is the pantry)
+manifest_scope: global  # global | local
+
 mode: auto          # auto | prompt | manual | report | frozen
 fill: mirror        # policy | top-up | mirror
 mirror_policy: hard # soft | hard   (only when fill: mirror)
@@ -261,6 +264,25 @@ is the specification:
 
 **Any confirmation added at use time is a bug.** It defeats the requirement the
 mode exists to serve.
+
+### Every medium carries the ledger, as a snapshot *(ADR-0011)*
+
+`role` splits the media in two. **One medium is the `pantry`** — it holds
+`ledger.db`, and it is the only writable truth. **Every other medium is a
+`replica`**: bytes, plus a `manifests/` directory holding `ledger.yaml`,
+`index.html` and `README.txt`. A database is never copied to a replica, because a
+second openable copy of the truth is an invitation to write to it.
+
+Each snapshot is headed with source machine, timestamp and generation, and marked
+`SNAPSHOT — NOT AUTHORITATIVE` in plain words for whoever finds it.
+
+`manifest_scope` defaults to **`global`**: a replica describes the whole pantry,
+not only what is on it. The value of carrying a ledger is knowing what you do
+*not* have with you.
+
+`manifests/` is **exempt from mirror pruning at every `mirror_policy`**. Without
+that exemption a hard mirror deletes the manifests it has just written, every
+run.
 
 ### Absent ≠ missing
 
@@ -366,18 +388,35 @@ It **prints a plan; it does not delete.** Execution is a separate, explicit act.
 
 ## 9. Surfaces
 
-Three renderers over one ledger *(Q2)* — code-pantry is **not headless**, so Suite
-Conventions §1 (version stamp) and §3 (dev port, `make dev-publish`) both apply.
-Registry port **8438**; board twin **6438**.
+**Three renderers over one ledger, plus one interactive surface** *(Q2)* —
+code-pantry is **not headless**, so house conventions §1 (version stamp) and §3
+(dev port, `make dev-publish`) both apply. Registry port **8438**; board twin
+**6438**.
 
 | Surface | Command | Role |
 |---|---|---|
-| **Terminal** | `status`, `list`, `audit`, `pressure-plan` | The outage-day view. |
+| **Terminal** | `status`, `list`, `audit`, `pressure-plan` | The outage-day view. One-shot prints: readable over SSH, pipeable into `grep`. |
 | **Static HTML** | `export --html` | **The survival surface.** One self-contained file written next to the pantry, readable from the drive on a machine with no code-pantry binary at all. |
 | **Web UI** | `serve --addr :8438` | The everyday browsable view, on the LAN/tailnet. |
+| **Interactive terminal** | bare `code-pantry`; `review`, `targets`, triage | Where a human **decides**. A bubbletea TUI — see ADR-0010. |
 
 The static index is the one that has to work when nothing else does. It is not a
 convenience — it is the answer to "the binary won't run on this machine."
+
+### The line the fourth surface must not cross *(ADR-0010)*
+
+> **Interactive for deciding. Never for executing.**
+
+The first three surfaces render state. The fourth takes decisions from a human —
+adopting a discovery, arming a medium, triaging a conflict — and it stops there.
+No code path under `place`, `mirror` or `attach` waits for input, because §5's
+arming principle says the confirmation already happened when the medium was
+configured. A progress bar is display, not interaction, and is fine.
+
+Every interactive surface has a non-interactive equivalent chosen automatically
+by TTY detection, so a `review` run from a systemd timer completes instead of
+hanging. `status` is deliberately *not* a TUI: it is what you read when a terminal
+over SSH is the only way in.
 
 ### On-disk layout *(Q14)*
 
