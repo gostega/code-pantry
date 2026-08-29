@@ -216,6 +216,39 @@ FROM presence WHERE cid = ? AND target_id = ?`, cid, targetID).
 	return p, true
 }
 
+// ForgetPresence removes one item's presence on one target.
+//
+// Called only when a target is ONLINE and the bytes are demonstrably not there.
+// Never for an offline medium: an unplugged drive still holds what it held, and
+// forgetting it because nobody could see it is exactly the "absent is missing"
+// mistake AGENTS.md principle 3 forbids.
+func (s *Store) ForgetPresence(cid, targetID string) error {
+	_, err := s.db.Exec(`DELETE FROM presence WHERE cid=? AND target_id=?`, cid, targetID)
+	return err
+}
+
+// PresenceOn returns every recorded copy on one target.
+func (s *Store) PresenceOn(targetID string) ([]Presence, error) {
+	rows, err := s.db.Query(
+		`SELECT cid,target_id,path,size_bytes,sha256,last_seen FROM presence WHERE target_id=? ORDER BY cid`,
+		targetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Presence
+	for rows.Next() {
+		var p Presence
+		var seen string
+		if err := rows.Scan(&p.CID, &p.TargetID, &p.Path, &p.SizeBytes, &p.SHA256, &seen); err != nil {
+			return nil, err
+		}
+		p.LastSeen, _ = time.Parse(stamp, seen)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // AdoptCID moves an item's ledger row, and its copies, onto the cid the curated
 // inventory declares for it.
 //

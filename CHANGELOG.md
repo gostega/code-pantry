@@ -37,6 +37,12 @@ have edited.
 ## Unreleased
 
 ### Added
+- Presence is tracked per medium. `scan` now checks every attached target and
+  **skips** the rest — an unplugged drive keeps everything the ledger recorded
+  about it, with the date you last had it in your hand. The only thing that
+  clears a copy is looking at the medium it is on and not finding it.
+- `status` counts *present elsewhere* and *not held anywhere* as two separate
+  figures, and says which medium holds a copy and when it was last seen.
 - Media describe themselves. `.code-pantry-target` at the root of a drive
   carries its permanent identity and says what may be written to it, so the
   same stick is recognised at any mountpoint on any machine. **A medium with no

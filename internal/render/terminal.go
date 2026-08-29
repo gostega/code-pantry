@@ -44,6 +44,19 @@ func Status(w io.Writer, rows []ledger.Row, sum ledger.Summary, drift []model.Dr
 	}
 	fmt.Fprintf(w, "  ⛔ %-28s %8s  %3d items\n",
 		"protected — cannot be remade", Bytes(sum.Protected.Bytes), sum.Protected.Count)
+
+	// Absent is not missing. An item on an unplugged drive is fine; an item
+	// nobody holds is not. Showing them as one number is how the second gets
+	// lost among the first.
+	nowhereN, nowhereB, elsewhereN, elsewhereB := presenceSplit(rows)
+	if elsewhereN > 0 {
+		fmt.Fprintf(w, "  📦 %-28s %8s  %3d %-5s ← on media not attached, not missing\n",
+			"present elsewhere", Bytes(elsewhereB), elsewhereN, plural(elsewhereN))
+	}
+	if nowhereN > 0 {
+		fmt.Fprintf(w, "  ✗  %-28s %8s  %3d %-5s ← nobody holds these\n",
+			"not held anywhere", Bytes(nowhereB), nowhereN, plural(nowhereN))
+	}
 	fmt.Fprintln(w)
 
 	fmt.Fprintln(w, "  by classification")
@@ -92,6 +105,10 @@ func Status(w io.Writer, rows []ledger.Row, sum ledger.Summary, drift []model.Dr
 
 // where describes an item's copies, keeping the offline/absent distinction that
 // ADR-0004 insists on.
+//
+// The two states this must never blur: "nobody has this" and "it is on a drive
+// in a drawer". The second is not a problem, and a tool that renders it like
+// one teaches you to ignore the first.
 func where(r ledger.Row) string {
 	if len(r.Copies) == 0 {
 		return "— not held anywhere"
@@ -101,17 +118,35 @@ func where(r ledger.Row) string {
 		if c.TargetOnline {
 			online = append(online, c.TargetID)
 		} else {
-			offline = append(offline, c.TargetID)
+			label := c.TargetID + " (elsewhere"
+			if !c.LastSeen.IsZero() {
+				label += ", seen " + c.LastSeen.Format("2006-01-02")
+			}
+			offline = append(offline, label+")")
 		}
 	}
 	var parts []string
 	if len(online) > 0 {
 		parts = append(parts, strings.Join(online, ", "))
 	}
-	for _, t := range offline {
-		parts = append(parts, t+" (offline)")
-	}
+	parts = append(parts, offline...)
 	return strings.Join(parts, " · ")
+}
+
+// presenceSplit counts the two states that must never be blurred into one
+// another: held nowhere at all, and held only on media that are not attached.
+func presenceSplit(rows []ledger.Row) (nowhereN int, nowhereB int64, elsewhereN int, elsewhereB int64) {
+	for _, r := range rows {
+		switch {
+		case !r.PresentSomewhere():
+			nowhereN++
+			nowhereB += r.Size()
+		case !r.PresentOnline():
+			elsewhereN++
+			elsewhereB += r.Size()
+		}
+	}
+	return
 }
 
 // Drift writes the superseded-vocabulary report.
@@ -273,6 +308,13 @@ type TargetRow struct {
 	LastSeen string
 	Online   bool
 	Err      string
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return "item"
+	}
+	return "items"
 }
 
 func truncate(s string, n int) string {

@@ -393,7 +393,10 @@ func (p *Pantry) Reconcile() (int, error) {
 
 // ScanResult is what one scan pass found.
 type ScanResult struct {
-	Claimed     int
+	Claimed int
+	// Forgotten counts copies cleared because the bytes are no longer on the
+	// pantry. Only ever the pantry: an offline medium keeps what it had.
+	Forgotten   int
 	Discoveries []scan.Discovery
 	Misplaced   []Misplacement
 	Errors      []error
@@ -503,6 +506,7 @@ func (p *Pantry) Scan() (ScanResult, error) {
 	// Done once, after every root has been walked, because an item that has
 	// moved between storage classes is found under a different root from the one
 	// its inventory entry now names.
+	foundCIDs := map[string]bool{}
 	for name, copies := range found {
 		out.Claimed++
 		at := copies[0]
@@ -531,6 +535,17 @@ func (p *Pantry) Scan() (ScanResult, error) {
 		}); err != nil {
 			out.Errors = append(out.Errors, err)
 		}
+		foundCIDs[cid] = true
+	}
+
+	// What the scan stopped finding matters as much as what it found. Without
+	// this, an item deleted from the shelf would keep reporting as held
+	// forever. Safe here and only here: the pantry is by definition attached
+	// whenever this runs, so "not found" means gone rather than unplugged.
+	if n, err := p.forgetVanishedLocal(foundCIDs); err != nil {
+		out.Errors = append(out.Errors, err)
+	} else {
+		out.Forgotten = n
 	}
 
 	// A discovery whose checksum matches an item the ledger already knows is not

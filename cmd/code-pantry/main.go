@@ -301,6 +301,27 @@ func cmdScan(p *app.Pantry) error {
 	if err := p.WriteDiscovered(res); err != nil {
 		return err
 	}
+	if res.Forgotten > 0 {
+		fmt.Printf("  %d copy/copies no longer on the pantry — cleared\n", res.Forgotten)
+	}
+	// Attached media are checked too. Unattached ones are SKIPPED and keep
+	// everything the ledger recorded about them: absent is not missing.
+	sw, err := p.Sweep()
+	if err != nil {
+		return err
+	}
+	for _, id := range sw.Checked {
+		fmt.Printf("  checked %s\n", id)
+	}
+	for _, sk := range sw.Skipped {
+		fmt.Printf("  skipped %s\n", sk)
+	}
+	if sw.Confirmed > 0 || sw.Forgotten > 0 {
+		fmt.Printf("  %d copy/copies confirmed on other media, %d cleared\n", sw.Confirmed, sw.Forgotten)
+	}
+	for _, e := range sw.Errors {
+		fmt.Fprintln(os.Stderr, "  ! ", e)
+	}
 	fmt.Println("  wrote", p.DiscoveredYAML())
 	render.Misplacements(os.Stdout, res.MisplacementViews())
 	fmt.Println()

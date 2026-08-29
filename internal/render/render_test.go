@@ -77,11 +77,16 @@ func TestOfflineCopyReadsAsHeldNotLost(t *testing.T) {
 	var b bytes.Buffer
 	Status(&b, []ledger.Row{r}, ledger.Summarise([]ledger.Row{r}), nil, 1)
 	out := b.String()
-	if !strings.Contains(out, "portable-hdd-1 (offline)") {
-		t.Errorf("an offline copy must name its medium and say offline:\n%s", out)
+	if !strings.Contains(out, "portable-hdd-1 (elsewhere") {
+		t.Errorf("an offline copy must name its medium and say where it is:\n%s", out)
 	}
 	if strings.Contains(out, "not held anywhere") {
 		t.Error("an item on an unplugged drive must not read as missing")
+	}
+	// AC #4: the summary must separate the two states, not merge them into one
+	// "you do not have this" figure.
+	if !strings.Contains(out, "present elsewhere") {
+		t.Errorf("status should count what is held only on media not attached:\n%s", out)
 	}
 }
 
@@ -134,7 +139,7 @@ func TestHTMLIsSelfContained(t *testing.T) {
 	}
 	for _, want := range []string{
 		"proxmox.iso", "mystery.iso", "PROTECT", "INVESTIGATE",
-		"unknown recoverability", "flashusb-a (offline)",
+		"unknown recoverability", "flashusb-a (elsewhere",
 		"no internet connection",
 	} {
 		if !strings.Contains(out, want) {

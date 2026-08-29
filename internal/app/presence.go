@@ -1,0 +1,262 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/gostega/code-pantry/internal/digest"
+	"github.com/gostega/code-pantry/internal/ledger"
+	"github.com/gostega/code-pantry/internal/model"
+)
+
+// SweepResult is what one pass over the attached media learned.
+type SweepResult struct {
+	// Checked is the media that were actually reachable.
+	Checked []string
+	// Skipped is the media that were not, with why. Never an error: an
+	// unplugged drive is the normal state of most of the pantry.
+	Skipped []string
+	// Confirmed and Forgotten count presence rows written and removed.
+	Confirmed, Forgotten int
+	Errors               []error
+}
+
+// Sweep refreshes presence on every ONLINE target other than the pantry itself.
+//
+// AGENTS.md principle 3 governs everything here: an offline medium is skipped
+// entirely. Not scanned and found empty — SKIPPED. Its recorded presence is
+// left exactly as it was, with the date it was last seen, because a drive in a
+// drawer still holds what it held. The only thing that clears a copy is looking
+// at the medium it is on and not finding it.
+func (p *Pantry) Sweep() (SweepResult, error) {
+	var out SweepResult
+
+	views, err := p.Targets()
+	if err != nil {
+		return out, err
+	}
+	items := p.Inventory.Items()
+
+	for _, v := range views {
+		if v.ID == p.LocalTargetID {
+			// The pantry itself is covered by Scan, which also does discovery.
+			continue
+		}
+		if v.Marker == nil {
+			out.Skipped = append(out.Skipped, fmt.Sprintf("%s (not attached — last seen %s)",
+				v.ID, lastSeen(v)))
+			continue
+		}
+		n, forgotten, errs := p.sweepOne(v.Marker.Root, v.ID, items)
+		out.Checked = append(out.Checked, v.ID)
+		out.Confirmed += n
+		out.Forgotten += forgotten
+		out.Errors = append(out.Errors, errs...)
+	}
+	return out, nil
+}
+
+func lastSeen(v TargetView) string {
+	if v.LastSeen.IsZero() {
+		return "never"
+	}
+	return v.LastSeen.Format("2006-01-02")
+}
+
+// sweepOne checks one attached medium for the items the ledger believes are on
+// it, plus the items the inventory says belong there.
+//
+// It does not walk the medium looking for surprises. Extras on a target are the
+// mirror policy's business, not presence's, and a full walk of every attached
+// drive on every run is a cost nobody asked for. What this answers is narrower
+// and is the question the ledger needs: of the things we think are here, which
+// actually are?
+func (p *Pantry) sweepOne(root, targetID string, items []model.Item) (int, int, []error) {
+	var errs []error
+	confirmed, forgotten := 0, 0
+
+	// Everything the ledger currently believes is on this medium, so that a
+	// copy which has gone is noticed rather than merely not re-confirmed.
+	recorded, err := p.Store.PresenceOn(targetID)
+	if err != nil {
+		return 0, 0, []error{err}
+	}
+	paths := map[string]string{} // cid -> relative path to look at
+	for _, pr := range recorded {
+		paths[pr.CID] = pr.Path
+	}
+	sums := map[string]string{}
+	sizes := map[string]int64{}
+	for _, pr := range recorded {
+		sums[pr.CID] = pr.SHA256
+		sizes[pr.CID] = pr.SizeBytes
+	}
+	// Curated items carry a cid minted on load — inventory.yaml holds no cids,
+	// because ADR-0003 keeps the tool out of that file. Identity lives in the
+	// ledger, so the lookup has to go through it; using the item's own cid here
+	// would record presence against an identity nothing else refers to.
+	for _, it := range items {
+		cid, ok := p.Store.FindByName(it.Name)
+		if !ok {
+			continue
+		}
+		if _, seen := paths[cid]; !seen {
+			paths[cid] = it.RelPath()
+		}
+	}
+
+	for cid, rel := range paths {
+		if rel == "" {
+			continue
+		}
+		// The relative path comes from the ledger, which is ours; the root
+		// comes from a mounted medium. Containment is checked anyway, because
+		// "ours" is a property of the database file, and the database file
+		// lives on a disk somebody else could have handed us.
+		full, ok := containedJoin(root, rel)
+		if !ok {
+			errs = append(errs, fmt.Errorf("refusing to look outside %s for %q", root, rel))
+			continue
+		}
+		size, err := sizeOf(full)
+		switch {
+		case err == nil:
+			pr := ledger.Presence{
+				CID: cid, TargetID: targetID, Path: rel, SizeBytes: size,
+			}
+			// Re-checksumming every file on every attached drive is not
+			// something anyone will wait for. An unchanged size keeps the sum
+			// we already have; a changed one drops it, because a stale
+			// checksum is worse than none — `verify` is what proves bytes.
+			if size == sizes[cid] {
+				pr.SHA256 = sums[cid]
+			} else if p.Settings.Scan.HashLimitBytes == 0 || size <= p.Settings.Scan.HashLimitBytes {
+				if sum, err := checksumOf(full); err == nil {
+					pr.SHA256 = sum
+				}
+			}
+			if err := p.Store.RecordPresence(pr); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			confirmed++
+		case errors.Is(err, fs.ErrNotExist):
+			// The medium is in front of us and the bytes are not on it. This
+			// is the one case that clears a copy.
+			if _, had := sizes[cid]; had {
+				if err := p.Store.ForgetPresence(cid, targetID); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				forgotten++
+			}
+		default:
+			// One failure never fails the run (AGENTS.md principle 7). A
+			// permission error on one path is not a reason to declare a whole
+			// drive empty, so the copy is left recorded.
+			errs = append(errs, err)
+		}
+	}
+	return confirmed, forgotten, errs
+}
+
+// containedJoin joins rel onto root and refuses anything that escapes it.
+//
+// Nothing read off removable media is ever used to build a path (see
+// internal/target), and this is the belt to that pair of braces: even a path
+// from our own ledger is checked, because a ledger is a file and files travel.
+func containedJoin(root, rel string) (string, bool) {
+	if filepath.IsAbs(rel) {
+		return "", false
+	}
+	full := filepath.Join(root, rel)
+	cleanRoot := filepath.Clean(root)
+	if full != cleanRoot && !hasPrefixDir(full, cleanRoot) {
+		return "", false
+	}
+	return full, true
+}
+
+func hasPrefixDir(path, dir string) bool {
+	if len(path) <= len(dir) {
+		return false
+	}
+	return path[:len(dir)] == dir && path[len(dir)] == filepath.Separator
+}
+
+// sizeOf reports the size of a file, or of a directory tree for a raw item held
+// as a directory of files under their upstream names.
+func sizeOf(path string) (int64, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	if !fi.IsDir() {
+		return fi.Size(), nil
+	}
+	var total int64
+	err = filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil // one unreadable entry does not fail the whole item
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if info, err := d.Info(); err == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total, err
+}
+
+func checksumOf(path string) (string, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if fi.IsDir() {
+		return digest.OfDir(path)
+	}
+	return digest.File(path)
+}
+
+// forgetVanishedLocal clears presence on the PANTRY for curated items whose
+// bytes are no longer there.
+//
+// Scan records what it found; without this, what it stopped finding would
+// linger forever, and an item deleted from the shelf would keep reporting as
+// held. The pantry is by definition online whenever this runs, which is what
+// makes clearing safe here (AC #5) and unsafe anywhere an offline medium could
+// be involved.
+func (p *Pantry) forgetVanishedLocal(foundCIDs map[string]bool) (int, error) {
+	recorded, err := p.Store.PresenceOn(p.LocalTargetID)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, pr := range recorded {
+		if foundCIDs[pr.CID] {
+			continue
+		}
+		full, ok := containedJoin(p.Settings.Base, pr.Path)
+		if !ok {
+			continue
+		}
+		if _, err := os.Stat(full); err == nil {
+			// Still there, just not claimed by this scan — a discovery, or an
+			// item whose classification moved. Not our business to forget.
+			continue
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			continue // unreadable is not absent
+		}
+		if err := p.Store.ForgetPresence(pr.CID, p.LocalTargetID); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
