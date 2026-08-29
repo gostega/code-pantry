@@ -37,6 +37,17 @@ have edited.
 ## Unreleased
 
 ### Added
+- Placement. A medium says what it accepts — hand-applied labels, and rules
+  like `recoverability == not_recoverable_offline && size < 5G` so that
+  "everything irreplaceable under 5 GB" does not mean labelling four hundred
+  things. Items carry `labels`, `copies: N` and `pin: [medium-id]`, and all four
+  compose. A rule that will not parse is refused when the marker is read, never
+  treated as a rule that matches nothing.
+- `place` prints what would be copied to each attached medium **and why** —
+  which pin, which label, which rule — what an armed hard mirror would delete,
+  and what asks for more copies than any medium will accept. It changes nothing;
+  carrying a plan out arrives with the mirror policies.
+- `status` lists per-medium shortfalls for attached media only.
 - Presence is tracked per medium. `scan` now checks every attached target and
   **skips** the rest — an unplugged drive keeps everything the ledger recorded
   about it, with the date you last had it in your hand. The only thing that

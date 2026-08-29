@@ -159,3 +159,49 @@ func isTTY(f *os.File) bool {
 	}
 	return fi.Mode()&os.ModeCharDevice != 0
 }
+
+// planRows flattens a plan for the renderer.
+func planRows(pl app.Plan) ([]render.PlanRow, []render.PlanExtra, []render.PlanShortfall) {
+	wants := make([]render.PlanRow, 0, len(pl.Wants))
+	for _, w := range pl.Wants {
+		wants = append(wants, render.PlanRow{
+			Item: w.Item, TargetID: w.TargetID, RelPath: w.RelPath,
+			SizeBytes: w.SizeBytes, Reason: w.Reason, Held: w.Held, Online: w.Online,
+		})
+	}
+	extras := make([]render.PlanExtra, 0, len(pl.Extras))
+	for _, e := range pl.Extras {
+		extras = append(extras, render.PlanExtra{
+			Item: e.Item, TargetID: e.TargetID, RelPath: e.RelPath,
+			SizeBytes: e.SizeBytes, WouldRemove: e.WouldRemove,
+		})
+	}
+	short := make([]render.PlanShortfall, 0, len(pl.Shortfalls))
+	for _, s := range pl.Shortfalls {
+		short = append(short, render.PlanShortfall{
+			Item: s.Item, Want: s.Want, Have: s.Have, Reason: s.Reason,
+		})
+	}
+	return wants, extras, short
+}
+
+// cmdPlace prints the placement plan.
+//
+// It copies nothing and removes nothing. Carrying a plan out is mode × fill,
+// which is the next task; until then `place` is the surface that lets you see
+// what arming a medium would actually do to it BEFORE it does it — which is
+// the right order for a tool whose destructive path is unattended by design.
+func cmdPlace(p *app.Pantry, dryRun bool) error {
+	pl, err := p.Plan()
+	if err != nil {
+		return err
+	}
+	wants, extras, short := planRows(pl)
+	render.Plan(os.Stdout, wants, extras, short, pl.Problems, true)
+	if !dryRun {
+		fmt.Println()
+		fmt.Println("Carrying this out is not built yet — it arrives with mode × fill and the two")
+		fmt.Println("mirror policies. `place` shows the plan and does nothing else in this build.")
+	}
+	return p.Flush()
+}

@@ -41,6 +41,7 @@ Commands:
   target show  what a medium says about itself
   drift        uses of superseded field names in inventory.yaml
   export       write the self-contained static index
+  place        what would be copied to each medium, and why
   version      print the version
 
 Flags:
@@ -55,6 +56,7 @@ Flags:
   -fill        policy | top-up | mirror
   -mirror      soft | hard   (only with -fill mirror)
   -yes         skip the confirmation for target add
+  -dry-run     print the plan and change nothing
 
 A medium with no .code-pantry-target marker is never written to. That is the
 safety property: a drive plugged in for some other reason cannot be filled by
@@ -93,6 +95,7 @@ func run() error {
 		capacity  = flag.String("capacity", "", "capacity hint, e.g. 128G")
 		reserve   = flag.String("reserve", "", "keep this much free, e.g. 8G")
 		assumeYes = flag.Bool("yes", false, "skip the confirmation for target add")
+		dryRun    = flag.Bool("dry-run", false, "print the plan and change nothing")
 	)
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	flag.Parse()
@@ -139,7 +142,8 @@ func run() error {
 	// scan belongs here: it records discoveries in the ledger, and a scan whose
 	// findings evaporate is worse than no scan at all.
 	writes := map[string]bool{
-		"init": true, "sync": true, "scan": true, "export": true, "target": true,
+		"init": true, "sync": true, "scan": true, "export": true,
+		"target": true, "place": true,
 	}[cmd]
 
 	p, err := app.Open(app.Options{
@@ -179,6 +183,8 @@ func run() error {
 		return cmdExport(p)
 	case "targets":
 		return cmdTargets(p)
+	case "place":
+		return cmdPlace(p, *dryRun)
 	case "target":
 		switch arg(1) {
 		case "add":
@@ -258,8 +264,18 @@ func cmdStatus(p *app.Pantry) error {
 		return err
 	}
 	render.Status(os.Stdout, rows, sum, p.Drift, p.Store.Generation())
+
+	// Per-medium deficits, for ATTACHED media only. An unplugged drive is not
+	// a deficit, it is a drawer — spec.md §5, absent ≠ missing.
+	pl, err := p.Plan()
+	if err != nil {
+		return err
+	}
+	wants, _, _ := planRows(pl)
+	render.TargetDeficits(os.Stdout, wants)
+
 	printConfig(os.Stdout, p)
-	return nil
+	return p.Flush()
 }
 
 // printConfig says which settings file is in play, and which pantry. Silence

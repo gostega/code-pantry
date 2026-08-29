@@ -326,3 +326,161 @@ func truncate(s string, n int) string {
 	}
 	return s[:n-1] + "…"
 }
+
+// PlanRow is one line of a placement plan, flattened so render depends on
+// nothing above it.
+type PlanRow struct {
+	Item      string
+	TargetID  string
+	RelPath   string
+	SizeBytes int64
+	Reason    string
+	Held      bool
+	Online    bool
+}
+
+// PlanExtra is something on a medium that its policy does not call for.
+type PlanExtra struct {
+	Item        string
+	TargetID    string
+	RelPath     string
+	SizeBytes   int64
+	WouldRemove bool
+}
+
+// PlanShortfall is an item that cannot reach the number of copies it asks for.
+type PlanShortfall struct {
+	Item       string
+	Want, Have int
+	Reason     string
+}
+
+// Plan writes what placement would do, and — when this is a dry run — says
+// plainly that it did none of it.
+//
+// The reason column is the point of the whole view. "Why is this 4 GB file
+// going on my go-bag drive" is the question a placement plan exists to answer,
+// and a plan that cannot answer it is one nobody will trust enough to let run
+// unattended.
+func Plan(w io.Writer, wants []PlanRow, extras []PlanExtra, short []PlanShortfall, problems []string, dryRun bool) {
+	var copyable []PlanRow
+	var waiting []PlanRow
+	for _, r := range wants {
+		switch {
+		case r.Held:
+			// Already there. Nothing to do, and not worth a line.
+		case r.Online:
+			copyable = append(copyable, r)
+		default:
+			waiting = append(waiting, r)
+		}
+	}
+
+	if len(problems) > 0 {
+		fmt.Fprintln(w, "PROBLEMS")
+		for _, p := range problems {
+			fmt.Fprintln(w, "  !", p)
+		}
+		fmt.Fprintln(w)
+	}
+
+	if len(copyable) == 0 {
+		fmt.Fprintln(w, "Nothing to copy: every attached medium already holds what its policy asks for.")
+	} else {
+		var total int64
+		fmt.Fprintf(w, "WOULD COPY — %d item(s)\n\n", len(copyable))
+		for _, r := range copyable {
+			total += r.SizeBytes
+			fmt.Fprintf(w, "  → %-14s %-28s %9s   %s\n",
+				r.TargetID, truncate(r.Item, 28), Bytes(r.SizeBytes), r.Reason)
+		}
+		fmt.Fprintf(w, "\n  %s in total\n", Bytes(total))
+	}
+
+	if len(waiting) > 0 {
+		fmt.Fprintf(w, "\nWAITING ON A MEDIUM — %d item(s)\n\n", len(waiting))
+		fmt.Fprintln(w, "  These belong on media that are not attached. Not a deficit:")
+		fmt.Fprintln(w, "  plug the medium in and they become one line of work each.")
+		fmt.Fprintln(w)
+		for _, r := range waiting {
+			fmt.Fprintf(w, "  · %-14s %-28s %9s   %s\n",
+				r.TargetID, truncate(r.Item, 28), Bytes(r.SizeBytes), r.Reason)
+		}
+	}
+
+	if len(extras) > 0 {
+		var removing []PlanExtra
+		var flagging []PlanExtra
+		for _, e := range extras {
+			if e.WouldRemove {
+				removing = append(removing, e)
+			} else {
+				flagging = append(flagging, e)
+			}
+		}
+		if len(removing) > 0 {
+			var total int64
+			fmt.Fprintf(w, "\nWOULD REMOVE — %d item(s)\n\n", len(removing))
+			fmt.Fprintln(w, "  These media are armed as hard mirrors. On attach they delete anything")
+			fmt.Fprintln(w, "  policy does not call for, with no confirmation — that is what arming")
+			fmt.Fprintln(w, "  them meant. Change it in the medium's own .code-pantry-target.")
+			fmt.Fprintln(w)
+			for _, e := range removing {
+				total += e.SizeBytes
+				fmt.Fprintf(w, "  ✗ %-14s %-28s %9s   %s\n",
+					e.TargetID, truncate(e.Item, 28), Bytes(e.SizeBytes), e.RelPath)
+			}
+			fmt.Fprintf(w, "\n  %s would be deleted\n", Bytes(total))
+		}
+		if len(flagging) > 0 {
+			fmt.Fprintf(w, "\nEXTRAS, FLAGGED ONLY — %d item(s)\n\n", len(flagging))
+			for _, e := range flagging {
+				fmt.Fprintf(w, "  ? %-14s %-28s %9s   %s\n",
+					e.TargetID, truncate(e.Item, 28), Bytes(e.SizeBytes), e.RelPath)
+			}
+		}
+	}
+
+	if len(short) > 0 {
+		fmt.Fprintf(w, "\nNOT ENOUGH COPIES — %d item(s)\n\n", len(short))
+		fmt.Fprintln(w, "  These ask for more copies than any medium will accept. That is a")
+		fmt.Fprintln(w, "  configuration gap, not work to schedule: nothing will fix it by running.")
+		fmt.Fprintln(w)
+		for _, s := range short {
+			fmt.Fprintf(w, "  %-28s wants %d, would have %d — %s\n",
+				truncate(s.Item, 28), s.Want, s.Have, s.Reason)
+		}
+	}
+
+	if dryRun {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Dry run. Nothing was copied, nothing was removed, nothing was written.")
+	}
+}
+
+// TargetDeficits writes the per-medium shortfall summary that status carries.
+// ONLINE media only: an unattached medium is not a deficit, it is a drawer.
+func TargetDeficits(w io.Writer, wants []PlanRow) {
+	byTarget := map[string]int{}
+	bytesBy := map[string]int64{}
+	var order []string
+	for _, r := range wants {
+		if !r.Online || r.Held {
+			continue
+		}
+		if _, seen := byTarget[r.TargetID]; !seen {
+			order = append(order, r.TargetID)
+		}
+		byTarget[r.TargetID]++
+		bytesBy[r.TargetID] += r.SizeBytes
+	}
+	if len(order) == 0 {
+		return
+	}
+	sort.Strings(order)
+	fmt.Fprintln(w, "\n  attached media missing what their policy asks for")
+	for _, id := range order {
+		fmt.Fprintf(w, "    %-20s %3d %-5s %10s   run `code-pantry place` to see the plan\n",
+			id, byTarget[id], plural(byTarget[id]), Bytes(bytesBy[id]))
+	}
+}

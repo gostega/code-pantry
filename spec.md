@@ -231,6 +231,34 @@ Hand-labelling expresses *"this specific document is critical"*. Rules express
 *"everything not_recoverable_offline under 5 GB"* without labelling four hundred
 things.
 
+**The `where` language is deliberately tiny.** Comparisons (`==`, `!=`, `<`,
+`<=`, `>`, `>=`) over a closed set of fields — `recoverability`,
+`bootstrap_role`, `kind`, `class`, `size`, `name`, `group`, `priority`,
+`labels` — joined with `&&`, `||`, `!` and parentheses, plus
+`"label" in labels`. Sizes take suffixes: `5G`, `100M`, `8 GiB`.
+`recoverability` and `bootstrap_role` compare by **severity, not spelling**, so
+`recoverability >= source_available_but_not_verified` means "this or worse".
+
+Anything the language cannot express is a label. That is the trade, and it is
+deliberate: this is a file a stranger may have to read off a drive.
+
+**A rule that will not parse is an error when the marker is read**, not a rule
+that matches nothing. Silently matching nothing would leave a medium looking
+configured and discovered empty on the day it was needed. An unknown field name
+and a misspelled enum value are both refused for the same reason.
+
+**`copies: N` is a minimum that is checked, not a chooser.** An item goes to
+every medium whose policy accepts it plus every medium it is pinned to; if that
+comes to fewer than `N`, the plan reports a shortfall rather than picking media
+on the item's behalf. Choosing would mean the same item landing somewhere
+different each run as drives came and went — not something anyone could reason
+about on the day it mattered.
+
+`code-pantry place` prints the plan: what would be copied to each attached
+medium and **why** (which pin, which label, which rule), what would be removed
+on a medium armed as a hard mirror, and what asks for more copies than any
+medium will accept.
+
 ### Modes: two axes, again *(Q9)*
 
 | `mode` — **when** it may write | | `fill` — **how much** |

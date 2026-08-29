@@ -1,0 +1,284 @@
+package app
+
+import (
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/gostega/code-pantry/internal/ledger"
+	"github.com/gostega/code-pantry/internal/model"
+	"github.com/gostega/code-pantry/internal/target"
+)
+
+// Want is one item that should be on one medium, and why.
+type Want struct {
+	CID       string
+	Item      string
+	TargetID  string
+	RelPath   string
+	SizeBytes int64
+
+	// Reason is what put it there: a pin, a label, or a rule. Shown in every
+	// plan, because "why is this 4 GB file going on my go-bag drive" is the
+	// question a placement plan exists to answer.
+	Reason string
+
+	// Held is whether the medium already has it.
+	Held bool
+	// Online is whether the medium is attached right now.
+	Online bool
+}
+
+// Extra is something on a medium that its policy does not call for.
+//
+// What happens to it is the mirror policy's business: soft flags it, hard
+// removes it, and every other fill leaves it alone. Nothing here removes
+// anything.
+type Extra struct {
+	CID       string
+	Item      string
+	TargetID  string
+	RelPath   string
+	SizeBytes int64
+	// WouldRemove is true only where the medium's own marker arms it.
+	WouldRemove bool
+}
+
+// Shortfall is an item that cannot reach the number of copies it asks for,
+// because not enough media accept it. It is a configuration problem, not a
+// transfer to schedule, and saying so is the point.
+type Shortfall struct {
+	Item   string
+	Want   int
+	Have   int
+	Reason string
+}
+
+// Plan is what placement would do.
+type Plan struct {
+	Wants      []Want
+	Extras     []Extra
+	Shortfalls []Shortfall
+	// Problems are pins naming media nobody has configured, and similar. Loud,
+	// because a pin that silently does nothing is a copy you believe you have.
+	Problems []string
+}
+
+// Deficits returns the wants that are not yet satisfied on media that are
+// ONLINE. An unattached medium never produces a deficit — AGENTS.md principle
+// 3, and the reason status can be read without plugging anything in.
+func (pl Plan) Deficits() []Want {
+	var out []Want
+	for _, w := range pl.Wants {
+		if w.Online && !w.Held {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// reservedDirs are never candidates for removal on any medium, at any
+// mirror_policy. manifests/ carries the snapshot replication writes (ADR-0011);
+// without this exemption a hard mirror deletes the manifests it has just
+// written, on every run, forever.
+var reservedDirs = []string{"manifests"}
+
+func reserved(rel string) bool {
+	top := rel
+	if i := strings.IndexAny(rel, "/"+string(filepath.Separator)); i >= 0 {
+		top = rel[:i]
+	}
+	for _, d := range reservedDirs {
+		if top == d {
+			return true
+		}
+	}
+	return false
+}
+
+// Plan works out what belongs where.
+//
+// The four mechanisms compose, exactly as spec.md §5 says (Q10):
+//
+//   - a target's accepts.labels matches an item's labels — hand-applied,
+//     "this specific document is critical";
+//   - a target's accepts.where matches the item — "everything
+//     not_recoverable_offline under 5G", without labelling four hundred things;
+//   - an item's pin names a target — "and specifically here", and it applies
+//     whether or not that target's policy would have taken it;
+//   - an item's copies: N asks for N distinct media.
+//
+// copies is a MINIMUM THAT IS CHECKED, not a chooser. An item goes to every
+// medium whose policy accepts it, plus every medium it is pinned to; if that
+// comes to fewer than N, the plan reports a shortfall rather than inventing a
+// medium to use. Choosing media on the item's behalf would mean the same item
+// landing somewhere different each run as drives came and went, which is not
+// something anyone could reason about when it mattered.
+func (p *Pantry) Plan() (Plan, error) {
+	var pl Plan
+
+	views, err := p.Targets()
+	if err != nil {
+		return pl, err
+	}
+	rows, err := p.Store.Rows()
+	if err != nil {
+		return pl, err
+	}
+
+	byCID := map[string]ledger.Row{}
+	for _, r := range rows {
+		byCID[r.CID] = r
+	}
+
+	// Curated intent, joined to ledger fact. Intent says what should be kept;
+	// only the ledger knows how big it turned out to be, which is what a
+	// `size` rule needs.
+	items := p.Inventory.Items()
+	known := map[string]bool{}
+	for _, v := range views {
+		known[v.ID] = true
+	}
+
+	for _, it := range items {
+		cid, ok := p.Store.FindByName(it.Name)
+		if !ok {
+			continue
+		}
+		row := byCID[cid]
+		sized := model.Sized{Item: it, SizeBytes: row.Size()}
+
+		held := map[string]ledger.Presence{}
+		for _, c := range row.Copies {
+			held[c.TargetID] = c
+		}
+
+		wantOn := map[string]string{} // target id -> reason
+
+		for _, id := range it.Pin {
+			if !known[id] {
+				pl.Problems = append(pl.Problems, fmt.Sprintf(
+					"%s is pinned to %q, which is not a configured medium", it.Name, id))
+				continue
+			}
+			wantOn[id] = "pinned"
+		}
+
+		for _, v := range views {
+			if v.ID == p.LocalTargetID {
+				// The pantry holds everything by definition; placement is
+				// about the media around it.
+				continue
+			}
+			if v.Marker == nil {
+				// Policy lives on the medium. With the medium in a drawer we
+				// cannot know what it accepts, so an unattached target keeps
+				// whatever the ledger already records and gains nothing new.
+				// This is why an offline medium never produces a deficit.
+				continue
+			}
+			if _, pinned := wantOn[v.ID]; pinned {
+				continue
+			}
+			if reason, ok := acceptReason(*v.Marker, sized, it.Labels); ok {
+				wantOn[v.ID] = reason
+			}
+		}
+
+		for id, reason := range wantOn {
+			_, has := held[id]
+			pl.Wants = append(pl.Wants, Want{
+				CID: cid, Item: it.Name, TargetID: id, RelPath: it.RelPath(),
+				SizeBytes: row.Size(), Reason: reason, Held: has,
+				Online: onlineOf(views, id),
+			})
+		}
+
+		if it.Copies > 0 {
+			// Distinct media that would hold it once the plan is carried out:
+			// the pantry counts, since a copy on the shelf is a copy.
+			places := len(wantOn)
+			if _, onPantry := held[p.LocalTargetID]; onPantry {
+				places++
+			}
+			if places < it.Copies {
+				pl.Shortfalls = append(pl.Shortfalls, Shortfall{
+					Item: it.Name, Want: it.Copies, Have: places,
+					Reason: "not enough media accept it — add a label, widen a rule, or pin it",
+				})
+			}
+		}
+	}
+
+	// Extras: recorded on a medium, not called for by it. Only computed for
+	// media that are attached — what is on an unplugged drive is not something
+	// to have opinions about.
+	wanted := map[string]bool{}
+	for _, w := range pl.Wants {
+		wanted[w.TargetID+"\x00"+w.CID] = true
+	}
+	for _, v := range views {
+		if v.Marker == nil || v.ID == p.LocalTargetID {
+			continue
+		}
+		copies, err := p.Store.PresenceOn(v.ID)
+		if err != nil {
+			return pl, err
+		}
+		for _, c := range copies {
+			if wanted[v.ID+"\x00"+c.CID] || reserved(c.Path) {
+				continue
+			}
+			name := c.CID
+			if r, ok := byCID[c.CID]; ok {
+				name = r.Name
+			}
+			pl.Extras = append(pl.Extras, Extra{
+				CID: c.CID, Item: name, TargetID: v.ID, RelPath: c.Path,
+				SizeBytes: c.SizeBytes, WouldRemove: v.Marker.Armed(),
+			})
+		}
+	}
+
+	sort.Slice(pl.Wants, func(i, j int) bool {
+		if pl.Wants[i].TargetID != pl.Wants[j].TargetID {
+			return pl.Wants[i].TargetID < pl.Wants[j].TargetID
+		}
+		return pl.Wants[i].Item < pl.Wants[j].Item
+	})
+	sort.Slice(pl.Extras, func(i, j int) bool {
+		if pl.Extras[i].TargetID != pl.Extras[j].TargetID {
+			return pl.Extras[i].TargetID < pl.Extras[j].TargetID
+		}
+		return pl.Extras[i].Item < pl.Extras[j].Item
+	})
+	sort.Slice(pl.Shortfalls, func(i, j int) bool { return pl.Shortfalls[i].Item < pl.Shortfalls[j].Item })
+	return pl, nil
+}
+
+// acceptReason says whether a medium wants an item, and which mechanism said
+// so. The reason is not decoration: a plan that cannot explain itself is one
+// nobody will trust enough to run unattended.
+func acceptReason(m target.Marker, it model.Sized, labels []string) (string, bool) {
+	for _, want := range m.Accepts.Labels {
+		for _, has := range labels {
+			if want == has {
+				return "label " + want, true
+			}
+		}
+	}
+	if !m.Rule().Empty() && m.Rule().Match(it) {
+		return "rule: " + m.Rule().Source(), true
+	}
+	return "", false
+}
+
+func onlineOf(views []TargetView, id string) bool {
+	for _, v := range views {
+		if v.ID == id {
+			return v.Marker != nil
+		}
+	}
+	return false
+}

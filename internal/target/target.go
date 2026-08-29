@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gostega/code-pantry/internal/rule"
 	"gopkg.in/yaml.v3"
 )
 
@@ -113,6 +114,12 @@ type Marker struct {
 	Fill         Fill         `yaml:"fill,omitempty"`
 	MirrorPolicy MirrorPolicy `yaml:"mirror_policy,omitempty"`
 	Reserve      string       `yaml:"reserve,omitempty"`
+
+	// rule is Accepts.Where, compiled. Parsed during Validate so that a broken
+	// rule is an error when the marker is READ, not a silent non-match later.
+	// A rule that quietly accepted nothing would leave a medium looking
+	// configured and discovered empty on the day it was needed.
+	rule rule.Rule
 
 	// Root is where this marker was read from on THIS machine, at THIS moment.
 	// It is not part of the file and is never persisted as identity: the same
@@ -220,7 +227,41 @@ func (m *Marker) Validate() error {
 	if _, err := ParseSize(m.Reserve); err != nil {
 		return fmt.Errorf("target %q: reserve: %w", m.ID, err)
 	}
+	for _, l := range m.Accepts.Labels {
+		if l == "" || strings.ContainsAny(l, "\n\r\x00") {
+			return fmt.Errorf("target %q: accepts.labels contains an empty or unprintable label", m.ID)
+		}
+	}
+	r, err := rule.Parse(m.Accepts.Where)
+	if err != nil {
+		return fmt.Errorf("target %q: %w", m.ID, err)
+	}
+	m.rule = r
 	return nil
+}
+
+// Rule is the compiled accepts.where expression. Empty when the target names
+// no rule, which is different from a rule that matches nothing.
+func (m Marker) Rule() rule.Rule { return m.rule }
+
+// Accepts reports whether this target wants an item: by hand-applied label, or
+// by rule. The two compose — spec.md §5, Q10 — and either is sufficient.
+//
+// A target with neither labels nor a rule accepts nothing by policy. It can
+// still be written to by an explicit pin, which is how "and specifically here"
+// stays possible for a medium that has no general policy at all.
+func (m Marker) AcceptsItem(it rule.Item, labels []string) bool {
+	for _, want := range m.Accepts.Labels {
+		for _, has := range labels {
+			if want == has {
+				return true
+			}
+		}
+	}
+	if m.rule.Empty() {
+		return false
+	}
+	return m.rule.Match(it)
 }
 
 // Armed reports whether this medium is configured to delete without asking.
