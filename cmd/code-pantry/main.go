@@ -8,10 +8,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/gostega/code-pantry/internal/app"
 	"github.com/gostega/code-pantry/internal/render"
+	"github.com/gostega/code-pantry/internal/target"
 )
 
 // version is stamped at build time from `git describe --tags` via ldflags.
@@ -34,6 +36,9 @@ Commands:
   sync         fetch or refresh what the inventory asks for
   list         one line per item
   discovered   unreviewed items found by the last scan
+  targets      every medium the pantry spans, and which are attached
+  target add   make a medium part of the pantry (writes its marker)
+  target show  what a medium says about itself
   drift        uses of superseded field names in inventory.yaml
   export       write the self-contained static index
   version      print the version
@@ -44,6 +49,17 @@ Flags:
   -pantry      which configured pantry to work against
   -base        pantry root, overriding settings
   -item        limit sync to one item
+  -id          target id, for target add and init
+  -label       human label for a medium
+  -mode        auto | prompt | manual | report | frozen
+  -fill        policy | top-up | mirror
+  -mirror      soft | hard   (only with -fill mirror)
+  -yes         skip the confirmation for target add
+
+A medium with no .code-pantry-target marker is never written to. That is the
+safety property: a drive plugged in for some other reason cannot be filled by
+this tool. Arming a medium is a decision made once, when you configure it —
+never a prompt at the moment it is used.
 
 Settings resolve in one order: -config, then $CODE_PANTRY_CONFIG, then
 $XDG_CONFIG_HOME/code-pantry/settings.yaml, then built-in defaults. The status
@@ -68,11 +84,36 @@ func run() error {
 		pantry    = flag.String("pantry", "", "which configured pantry to work against")
 		base      = flag.String("base", "", "pantry root, overriding settings")
 		item      = flag.String("item", "", "limit to one item")
+
+		targetID  = flag.String("id", "", "target id")
+		label     = flag.String("label", "", "human label for a medium")
+		mode      = flag.String("mode", "", "auto | prompt | manual | report | frozen")
+		fill      = flag.String("fill", "", "policy | top-up | mirror")
+		mirror    = flag.String("mirror", "", "soft | hard")
+		capacity  = flag.String("capacity", "", "capacity hint, e.g. 128G")
+		reserve   = flag.String("reserve", "", "keep this much free, e.g. 8G")
+		assumeYes = flag.Bool("yes", false, "skip the confirmation for target add")
 	)
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	flag.Parse()
 
-	cmd := flag.Arg(0)
+	// Go's flag package stops parsing at the first non-flag word, so
+	// `target add -id x /media/DRIVE` would hand `-id` to the subcommand as a
+	// positional argument and silently ignore it. Commands here have
+	// subcommands and paths, and nobody writing them out is going to remember
+	// that every flag has to come first.
+	words, err := parseInterleaved()
+	if err != nil {
+		return err
+	}
+	arg := func(i int) string {
+		if i < len(words) {
+			return words[i]
+		}
+		return ""
+	}
+
+	cmd := arg(0)
 	if cmd == "" || cmd == "help" {
 		flag.Usage()
 		return nil
@@ -97,13 +138,16 @@ func run() error {
 	//
 	// scan belongs here: it records discoveries in the ledger, and a scan whose
 	// findings evaporate is worse than no scan at all.
-	writes := map[string]bool{"init": true, "sync": true, "scan": true, "export": true}[cmd]
+	writes := map[string]bool{
+		"init": true, "sync": true, "scan": true, "export": true, "target": true,
+	}[cmd]
 
 	p, err := app.Open(app.Options{
 		ConfigPath:    configPath,
 		InventoryPath: *inventory,
 		Pantry:        *pantry,
 		Base:          *base,
+		TargetID:      *targetID,
 		CreateDirs:    writes,
 	})
 	if err != nil {
@@ -133,6 +177,27 @@ func run() error {
 		return nil
 	case "export":
 		return cmdExport(p)
+	case "targets":
+		return cmdTargets(p)
+	case "target":
+		switch arg(1) {
+		case "add":
+			return cmdTargetAdd(p, arg(2), app.AddTargetOptions{
+				ID:           *targetID,
+				Label:        *label,
+				Mode:         target.Mode(*mode),
+				Fill:         target.Fill(*fill),
+				MirrorPolicy: target.MirrorPolicy(*mirror),
+				CapacityHint: *capacity,
+				Reserve:      *reserve,
+			}, *assumeYes)
+		case "show":
+			return cmdTargetShow(p, arg(2))
+		case "":
+			return fmt.Errorf("target needs a subcommand: add or show")
+		default:
+			return fmt.Errorf("unknown target subcommand %q — try add or show", arg(1))
+		}
 	default:
 		flag.Usage()
 		return fmt.Errorf("unknown command %q", cmd)
@@ -324,4 +389,27 @@ func cmdExport(p *app.Pantry) error {
 
 func printDiscoveries(res app.ScanResult) {
 	render.Discoveries(os.Stdout, res.DiscoveryViews())
+}
+
+// parseInterleaved lets flags appear anywhere among the command words, not only
+// before them. It returns the non-flag words in order; the flags have been
+// applied to the global flag set by the time it returns.
+func parseInterleaved() ([]string, error) {
+	var words []string
+	rest := flag.Args()
+	for len(rest) > 0 {
+		// A bare "-" is a word, not a flag. Without this the loop below never
+		// makes progress, because Parse declines to consume it and hands back
+		// the same slice.
+		if len(rest[0]) > 1 && strings.HasPrefix(rest[0], "-") {
+			if err := flag.CommandLine.Parse(rest); err != nil {
+				return nil, err
+			}
+			rest = flag.Args()
+			continue
+		}
+		words = append(words, rest[0])
+		rest = rest[1:]
+	}
+	return words, nil
 }

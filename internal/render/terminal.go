@@ -114,16 +114,6 @@ func where(r ledger.Row) string {
 	return strings.Join(parts, " · ")
 }
 
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	if n <= 1 {
-		return s[:n]
-	}
-	return s[:n-1] + "…"
-}
-
 // Drift writes the superseded-vocabulary report.
 func Drift(w io.Writer, drift []model.Drift) {
 	if len(drift) == 0 {
@@ -225,4 +215,72 @@ func Misplacements(w io.Writer, ms []MisplacementView) {
 	for _, m := range ms {
 		fmt.Fprintf(w, "    mv %s %s\n", m.FoundAt, m.Expected)
 	}
+}
+
+// Targets writes the medium list: what the pantry spans, and which of it is
+// actually here.
+//
+// Offline media are listed, prominently, because that is the question this
+// table exists to answer — most of the pantry is in a drawer, and "when did I
+// last have this drive in my hand" is what you need on the day you are looking
+// for something. An offline medium is never an error and never a deficit
+// (spec.md §5, absent ≠ missing).
+func Targets(w io.Writer, views []TargetRow) {
+	if len(views) == 0 {
+		fmt.Fprintln(w, "no media are configured yet.")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "  code-pantry target add /media/you/DRIVE     make a medium part of the pantry")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "A medium with no marker file is never written to. That is deliberate:")
+		fmt.Fprintln(w, "a drive plugged in for some other reason cannot be filled by this tool.")
+		return
+	}
+
+	online := 0
+	for _, v := range views {
+		if v.Online {
+			online++
+		}
+	}
+	fmt.Fprintf(w, "code-pantry — %d medium/media, %d online\n\n", len(views), online)
+	fmt.Fprintf(w, "  %-3s %-20s %-24s %-28s %s\n", "", "ID", "LABEL", "POLICY", "LAST SEEN")
+	for _, v := range views {
+		mark := "·"
+		when := v.LastSeen
+		if v.Online {
+			mark = "●"
+			when = "here now"
+		}
+		fmt.Fprintf(w, "  %-3s %-20s %-24s %-28s %s\n", mark, v.ID, truncate(v.Label, 24), v.Policy, when)
+		if v.Root != "" {
+			fmt.Fprintf(w, "      %s\n", v.Root)
+		}
+		if v.Err != "" {
+			fmt.Fprintf(w, "      ! %s\n", v.Err)
+		}
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "  ● online    · not attached — its items are PRESENT-ELSEWHERE, never missing")
+}
+
+// TargetRow is one line of the medium list, flattened so that render depends on
+// nothing above it.
+type TargetRow struct {
+	ID       string
+	Label    string
+	Root     string
+	Policy   string
+	LastSeen string
+	Online   bool
+	Err      string
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	if n <= 1 {
+		return s[:n]
+	}
+	return s[:n-1] + "…"
 }

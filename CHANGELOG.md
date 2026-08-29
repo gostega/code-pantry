@@ -37,6 +37,17 @@ have edited.
 ## Unreleased
 
 ### Added
+- Media describe themselves. `.code-pantry-target` at the root of a drive
+  carries its permanent identity and says what may be written to it, so the
+  same stick is recognised at any mountpoint on any machine. **A medium with no
+  marker is never written to** — a drive plugged in for some other reason
+  cannot be filled by this tool.
+- `targets` lists every medium the pantry spans, online or in a drawer, with
+  when each was last seen and whether it is armed to delete. `target add` makes
+  a medium part of the pantry, confirming once at configure time; `target show`
+  says what a medium says about itself, or that it would be refused.
+- `init` now marks the pantry's own disk too, adopting the identity already in
+  its ledger rather than minting a new one.
 - `-config` names the settings file, and settings resolve through one order:
   `-config`, `$CODE_PANTRY_CONFIG`, `$XDG_CONFIG_HOME/code-pantry/settings.yaml`,
   then built-in defaults. `status` prints which file is in play and which rung

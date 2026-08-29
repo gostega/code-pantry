@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/gostega/code-pantry/internal/model"
 	"github.com/gostega/code-pantry/internal/render"
 	"github.com/gostega/code-pantry/internal/scan"
+	"github.com/gostega/code-pantry/internal/target"
 )
 
 // Pantry is one configured pantry: its settings, its curated inventory, its
@@ -38,10 +40,19 @@ type Pantry struct {
 	// is in memory. Nothing is persisted; status still renders.
 	Ephemeral bool
 
-	// LocalTargetID is the id of the medium the pantry base sits on. Until M2
-	// introduces marker files, the base directory is treated as one implicit
-	// always-online target so that presence has somewhere to hang.
+	// LocalTargetID is the id of the medium the pantry base sits on. It comes
+	// from the base's own .code-pantry-target marker once one exists, and is
+	// "local" before that — which is what every pantry created before markers
+	// has in its presence rows, so nothing needs migrating to read them.
 	LocalTargetID string
+
+	// LocalMarker is the pantry base's marker, when it has one. nil means the
+	// base has not been through init since markers arrived; it is a normal
+	// state, not a broken one.
+	LocalMarker *target.Marker
+
+	// TargetID is the id init should give this pantry's own medium.
+	TargetID string
 
 	// ConfigPath is the settings file this run resolved to, and ConfigSource
 	// which rung of the ladder chose it. Reported by status: which config file
@@ -74,6 +85,10 @@ type Options struct {
 	// Pantry names which configured shelf to work against, empty for the
 	// default. Only meaningful when settings declare `pantries:`.
 	Pantry string
+	// TargetID is the id to give this pantry's medium when init creates its
+	// marker. Empty means "local", which is what presence rows written before
+	// markers existed already say.
+	TargetID string
 	// Base overrides the root recorded in settings AND any absolute roots
 	// pinned in the inventory. Passing -base means "this pantry lives here",
 	// and half-honouring it would put the ledger in one place and the content
@@ -118,6 +133,7 @@ func Open(opts Options) (*Pantry, error) {
 		Settings:      s,
 		Inventory:     &config.Inventory{},
 		LocalTargetID: "local",
+		TargetID:      opts.TargetID,
 		ConfigPath:    configPath,
 		ConfigSource:  configSource,
 		Raw:           rawdriver.Driver{Token: os.Getenv("GITHUB_TOKEN")},
@@ -167,7 +183,32 @@ func Open(opts Options) (*Pantry, error) {
 		return nil, err
 	}
 	p.Store = st
+	if err := p.readLocalMarker(); err != nil {
+		st.Close()
+		return nil, err
+	}
 	return p, nil
+}
+
+// readLocalMarker loads the pantry base's own marker, if it has one.
+//
+// A marker that will not parse is fatal here rather than ignored. Everywhere
+// else an unreadable marker means "that medium is not available"; on the
+// pantry itself it means the tool does not know what it is standing on, and
+// carrying on would be writing to a disk it cannot describe.
+func (p *Pantry) readLocalMarker() error {
+	m, err := target.Read(p.Settings.Base)
+	switch {
+	case err == nil:
+		p.LocalMarker = &m
+		p.LocalTargetID = m.ID
+		return nil
+	case errors.Is(err, target.ErrNoMarker):
+		// Not yet initialised, or a pantry predating markers. Both fine.
+		return nil
+	default:
+		return err
+	}
 }
 
 func compareRoots(pinned, using config.Roots) []RootNote {
@@ -210,7 +251,79 @@ func (p *Pantry) Init() ([]string, error) {
 		}
 		made = append(made, readme)
 	}
+	marker, err := p.initMarker()
+	if err != nil {
+		return made, err
+	}
+	if marker != "" {
+		made = append(made, marker)
+	}
 	return made, nil
+}
+
+// initMarker gives the pantry's own medium a marker, so that the disk describes
+// itself the same way every other medium does (ADR-0004). It returns the path
+// it wrote, or "" if there already was one.
+//
+// The subtlety is the cid. A pantry that existed before markers already has a
+// target row in its ledger, and every presence record points at that row. A cid
+// is forever (AGENTS.md principle 10), so the marker ADOPTS the identity the
+// ledger already holds rather than minting a second one — which would leave
+// every recorded copy hanging off a medium that no longer exists.
+func (p *Pantry) initMarker() (string, error) {
+	if p.LocalMarker != nil {
+		return "", nil
+	}
+	id := p.TargetID
+	if id == "" {
+		id = p.LocalTargetID // "local" — what pre-marker presence rows say
+	}
+	if !target.ValidID(id) {
+		return "", fmt.Errorf("%q is not a usable target id", id)
+	}
+
+	cid := ""
+	if existing, found, err := p.Store.TargetByID(id); err != nil {
+		return "", err
+	} else if found {
+		cid = existing.CID
+	} else if p.TargetID != "" {
+		// A rename, not a first run: the operator asked for an id this pantry
+		// has never used. Refusing beats silently starting a second medium
+		// alongside the one holding every presence record.
+		if old, found, err := p.Store.TargetByID(p.LocalTargetID); err == nil && found {
+			return "", fmt.Errorf("this pantry is already target %q (cid %s); "+
+				"naming it %q would orphan every recorded copy. "+
+				"Edit the id in %s if you mean to rename it",
+				old.ID, old.CID, id, target.MarkerPath(p.Settings.Base))
+		}
+	}
+	if cid == "" {
+		cid = model.NewCID()
+	}
+
+	m := target.Marker{
+		CID:   cid,
+		ID:    id,
+		Label: "pantry base " + p.Settings.Base,
+		// The pantry is the one authoritative medium: it is where ledger.db
+		// lives, and ADR-0011 allows exactly one.
+		Role: target.RolePantry,
+		// Manual, not auto. The pantry is written by commands you ran on
+		// purpose; nothing about initialising a shelf should also arm it.
+		Mode: target.ModeManual,
+		Fill: target.FillPolicy,
+	}
+	if err := target.Write(p.Settings.Base, m); err != nil {
+		return "", err
+	}
+	m.Root = p.Settings.Base
+	p.LocalMarker = &m
+	p.LocalTargetID = m.ID
+	if err := p.Store.UpsertTarget(m.CID, m.ID, m.Label, m.Root, true); err != nil {
+		return "", err
+	}
+	return target.MarkerPath(p.Settings.Base), nil
 }
 
 // WriteSettingsFile records this run's settings at the resolved config path,

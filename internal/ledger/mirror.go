@@ -111,6 +111,12 @@ THE DIRECTORIES
 
   manifests/        The catalogue. See below.
 
+There is also a hidden file, .code-pantry-target, at the top of this disk. It
+is what makes this disk part of a pantry: it carries the disk's permanent
+identity and says what may be written to it. Deleting it does not harm the
+files here, but the tool will then refuse to write to this disk at all — which
+is deliberate. It is a plain text file; you can read it.
+
 
 THE CATALOGUE
 -------------

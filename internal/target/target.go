@@ -1,0 +1,337 @@
+// Package target reads and writes .code-pantry-target, the marker file by
+// which a physical medium describes itself (ADR-0004, spec.md §5).
+//
+// Two properties of this package are load-bearing, and neither is obvious from
+// the type definitions:
+//
+// THE SAFETY PROPERTY. A medium with no marker is refused for writes,
+// unconditionally. That is what stops code-pantry filling a drive that was
+// plugged in for some entirely other reason. Every write path goes through
+// Require.
+//
+// UNTRUSTED INPUT. A marker is a YAML file living on removable media. It may
+// have been written by an older version, hand-edited at 2am, corrupted by a bad
+// unmount, or authored by someone else entirely — a marker arriving on a stick
+// from outside is exactly the case this tool should survive. So: every field is
+// validated against a closed set, an unrecognised value is refused rather than
+// defaulted, and nothing read from a marker is ever used to construct a path.
+package target
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// MarkerName is the file that makes a medium a target. It sits at the root of
+// the medium, not inside the pantry directory, so that a human who finds the
+// drive in a drawer sees it immediately.
+const MarkerName = ".code-pantry-target"
+
+// Role splits authoritative media from carriers. ADR-0011.
+type Role string
+
+const (
+	// RolePantry is the medium holding ledger.db — the one writable truth.
+	RolePantry Role = "pantry"
+	// RoleReplica carries bytes plus a read-only snapshot. No database.
+	RoleReplica Role = "replica"
+)
+
+// Mode is WHEN a target may be written to. spec.md §5.
+type Mode string
+
+const (
+	ModeAuto   Mode = "auto"   // on attach, satisfy policy unasked
+	ModePrompt Mode = "prompt" // on attach, show the deficit
+	ModeManual Mode = "manual" // only when you run place
+	ModeReport Mode = "report" // never writes; prints what it would do
+	ModeFrozen Mode = "frozen" // read-only; verify only
+)
+
+// Fill is HOW MUCH is written. spec.md §5.
+type Fill string
+
+const (
+	FillPolicy Fill = "policy" // exactly what matches
+	FillTopUp  Fill = "top-up" // policy, then best-ranked extras until full
+	FillMirror Fill = "mirror" // exactly the match, nothing else
+)
+
+// MirrorPolicy is what happens to extras under FillMirror.
+type MirrorPolicy string
+
+const (
+	// MirrorSoft flags extras and never removes them.
+	MirrorSoft MirrorPolicy = "soft"
+	// MirrorHard deletes extras, silently and unattended, BY DESIGN. The
+	// confirmation happened when the medium was armed (ADR-0008). Adding one at
+	// use time is a bug, not a safety improvement — see AGENTS.md principle 5.
+	MirrorHard MirrorPolicy = "hard"
+)
+
+// ManifestScope is how much of the pantry a replica's snapshot describes.
+type ManifestScope string
+
+const (
+	// ScopeGlobal describes the whole pantry. The default, because the value of
+	// carrying a ledger is knowing what you do NOT have with you (ADR-0011).
+	ScopeGlobal ManifestScope = "global"
+	// ScopeLocal describes only what is on this medium.
+	ScopeLocal ManifestScope = "local"
+)
+
+// Accepts is what a target will take: hand-applied labels, and rules over item
+// fields. Both compose — spec.md §5, Q10.
+type Accepts struct {
+	Labels []string `yaml:"labels,omitempty"`
+	Where  string   `yaml:"where,omitempty"`
+}
+
+// Marker is one medium's self-description.
+//
+// Every field here came off removable media. Treat it accordingly.
+type Marker struct {
+	CID          string `yaml:"cid"`
+	ID           string `yaml:"id"`
+	Label        string `yaml:"label,omitempty"`
+	Created      string `yaml:"created,omitempty"`
+	CapacityHint string `yaml:"capacity_hint,omitempty"`
+
+	Role          Role          `yaml:"role,omitempty"`
+	ManifestScope ManifestScope `yaml:"manifest_scope,omitempty"`
+
+	Accepts Accepts `yaml:"accepts,omitempty"`
+
+	Mode         Mode         `yaml:"mode,omitempty"`
+	Fill         Fill         `yaml:"fill,omitempty"`
+	MirrorPolicy MirrorPolicy `yaml:"mirror_policy,omitempty"`
+	Reserve      string       `yaml:"reserve,omitempty"`
+
+	// Root is where this marker was read from on THIS machine, at THIS moment.
+	// It is not part of the file and is never persisted as identity: the same
+	// stick is /media/user/UNTITLED here and /run/media/j/UNTITLED there, and
+	// a ledger keyed on that would invent a new medium every time someone
+	// plugged the drive into a different laptop (spec.md §5, AC #6).
+	Root string `yaml:"-"`
+}
+
+// idPattern is deliberately narrow. An id ends up in ledger keys, in report
+// output and in messages a human reads under pressure; and a value arriving
+// from removable media that could contain "..", a slash or a NUL is a value
+// that could one day be joined onto a path. Refusing early is cheaper than
+// auditing every use.
+var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+// ErrNoMarker is returned when a medium does not describe itself. It is a
+// normal answer, not a failure: most directories are not targets.
+var ErrNoMarker = errors.New("no " + MarkerName + " — this medium is not a code-pantry target")
+
+// ValidID reports whether an id is safe to use as an identity and in messages.
+func ValidID(id string) bool {
+	if !idPattern.MatchString(id) {
+		return false
+	}
+	// "." and ".." pass the character class and are path traversal waiting to
+	// happen the first time someone joins an id onto a directory.
+	return id != "." && id != ".."
+}
+
+// Validate checks a marker against the closed sets of legal values, filling the
+// defaults that spec.md §5 gives. It is called on every read.
+//
+// An unrecognised value is REFUSED, never defaulted. Defaulting an unknown role
+// to "pantry" would let a corrupt or hostile marker claim authority (ADR-0011);
+// defaulting an unknown mode to "auto" would let one claim the right to write
+// unattended. When this file stops making sense, the safe answer is to stop.
+func (m *Marker) Validate() error {
+	if !ValidID(m.ID) {
+		return fmt.Errorf("id %q is not a valid target id "+
+			"(lower-case letters, digits, dot, dash and underscore; up to 64 characters)", m.ID)
+	}
+	if m.CID == "" {
+		return fmt.Errorf("target %q has no cid — a cid is forever and is never minted on read", m.ID)
+	}
+	if strings.ContainsAny(m.Label, "\n\r\x00") {
+		return fmt.Errorf("target %q has a label containing control characters", m.ID)
+	}
+
+	if m.Role == "" {
+		m.Role = RoleReplica
+	}
+	switch m.Role {
+	case RolePantry, RoleReplica:
+	default:
+		return fmt.Errorf("target %q: role %q must be pantry or replica", m.ID, m.Role)
+	}
+
+	if m.ManifestScope == "" {
+		m.ManifestScope = ScopeGlobal
+	}
+	switch m.ManifestScope {
+	case ScopeGlobal, ScopeLocal:
+	default:
+		return fmt.Errorf("target %q: manifest_scope %q must be global or local", m.ID, m.ManifestScope)
+	}
+
+	if m.Mode == "" {
+		m.Mode = ModeManual
+	}
+	switch m.Mode {
+	case ModeAuto, ModePrompt, ModeManual, ModeReport, ModeFrozen:
+	default:
+		return fmt.Errorf("target %q: mode %q must be one of auto, prompt, manual, report, frozen", m.ID, m.Mode)
+	}
+
+	if m.Fill == "" {
+		m.Fill = FillPolicy
+	}
+	switch m.Fill {
+	case FillPolicy, FillTopUp, FillMirror:
+	default:
+		return fmt.Errorf("target %q: fill %q must be one of policy, top-up, mirror", m.ID, m.Fill)
+	}
+
+	switch m.MirrorPolicy {
+	case "":
+	case MirrorSoft, MirrorHard:
+		if m.Fill != FillMirror {
+			return fmt.Errorf("target %q: mirror_policy is only meaningful with fill: mirror, and fill is %q",
+				m.ID, m.Fill)
+		}
+	default:
+		return fmt.Errorf("target %q: mirror_policy %q must be soft or hard", m.ID, m.MirrorPolicy)
+	}
+	if m.Fill == FillMirror && m.MirrorPolicy == "" {
+		// The safe half of a destructive pair. An armed hard mirror must be
+		// something someone wrote down deliberately.
+		m.MirrorPolicy = MirrorSoft
+	}
+
+	if _, err := ParseSize(m.CapacityHint); err != nil {
+		return fmt.Errorf("target %q: capacity_hint: %w", m.ID, err)
+	}
+	if _, err := ParseSize(m.Reserve); err != nil {
+		return fmt.Errorf("target %q: reserve: %w", m.ID, err)
+	}
+	return nil
+}
+
+// Armed reports whether this medium is configured to delete without asking.
+// The one place in the program that removes data checks this, and it is
+// answered by the medium's own marker file — never by a flag, never by a
+// prompt (ADR-0008, AGENTS.md principles 4 and 5).
+func (m Marker) Armed() bool {
+	return m.Fill == FillMirror && m.MirrorPolicy == MirrorHard
+}
+
+// Writable reports whether this target may be written to at all.
+func (m Marker) Writable() bool { return m.Mode != ModeFrozen && m.Mode != ModeReport }
+
+// MarkerPath is where the marker lives on a medium mounted at root.
+func MarkerPath(root string) string { return filepath.Join(root, MarkerName) }
+
+// Read loads the marker at the root of a medium.
+//
+// A missing marker returns ErrNoMarker, which callers distinguish from a
+// corrupt one: "this is not a target" and "this is a target and something is
+// wrong with it" want very different responses.
+func Read(root string) (Marker, error) {
+	var m Marker
+	b, err := os.ReadFile(MarkerPath(root))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return m, ErrNoMarker
+		}
+		return m, err
+	}
+	// Refuse unknown fields. A marker is how a medium says what may be done to
+	// it, and a misspelled `mirror_polcy:` silently ignored means falling back
+	// to a default the person writing the file did not choose.
+	dec := yaml.NewDecoder(strings.NewReader(string(b)))
+	dec.KnownFields(true)
+	if err := dec.Decode(&m); err != nil {
+		return m, fmt.Errorf("%s: %w", MarkerPath(root), err)
+	}
+	if err := m.Validate(); err != nil {
+		return m, fmt.Errorf("%s: %w", MarkerPath(root), err)
+	}
+	m.Root = root
+	return m, nil
+}
+
+// Require returns the marker for a medium about to be written to, or an error.
+//
+// THE SAFETY PROPERTY, in one function. Every write path calls this. There is
+// no flag to skip it and no prompt to override it: a drive plugged in for some
+// other reason must never be fillable by this tool, and an override is exactly
+// how that guarantee gets spent on a busy afternoon.
+func Require(root string) (Marker, error) {
+	m, err := Read(root)
+	if err != nil {
+		if errors.Is(err, ErrNoMarker) {
+			return m, fmt.Errorf("refusing to write to %s: %w.\n"+
+				"        If this really is a pantry medium, run: code-pantry target add %s",
+				root, err, root)
+		}
+		return m, err
+	}
+	if !m.Writable() {
+		return m, fmt.Errorf("refusing to write to %s: target %q is mode %q", root, m.ID, m.Mode)
+	}
+	return m, nil
+}
+
+// IsMarked reports whether a medium describes itself, without caring what it
+// says. Used to decide whether a mounted volume is one of ours at all.
+func IsMarked(root string) bool {
+	_, err := os.Stat(MarkerPath(root))
+	return err == nil
+}
+
+// Write creates a marker on a medium.
+//
+// It refuses to overwrite. A marker carries a cid, and a cid is forever
+// (ADR-0008): rewriting one would mint a second identity for a medium that
+// already had one, and every presence record naming the old id would become a
+// copy the ledger believes exists on a drive that no longer answers to that
+// name.
+func Write(root string, m Marker) error {
+	if err := m.Validate(); err != nil {
+		return err
+	}
+	path := MarkerPath(root)
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("%s already exists — a medium keeps the identity it was given (docs/adr/0008)", path)
+	}
+	if m.Created == "" {
+		m.Created = time.Now().UTC().Format("2006-01-02")
+	}
+	body, err := yaml.Marshal(m)
+	if err != nil {
+		return err
+	}
+	header := "# This medium is a code-pantry target.\n" +
+		"#\n" +
+		"# The marker IS the identity. Mount path is irrelevant: plug this into any\n" +
+		"# machine, at any path, and code-pantry knows what it is holding.\n" +
+		"#\n" +
+		"# A medium with no marker is never written to. That is the safety property:\n" +
+		"# a drive plugged in for some other reason cannot be filled by this tool.\n" +
+		"#\n" +
+		"# mode          when it may be written: auto | prompt | manual | report | frozen\n" +
+		"# fill          how much:               policy | top-up | mirror\n" +
+		"# mirror_policy under fill: mirror:     soft (flag extras) | hard (delete them)\n" +
+		"#\n" +
+		"# mode: auto + fill: mirror + mirror_policy: hard DELETES WITHOUT ASKING,\n" +
+		"# unattended, by design. Arming it is the decision; using it is not. If that\n" +
+		"# is not what you want, this file is where you say so.\n" +
+		"\n"
+	return os.WriteFile(path, append([]byte(header), body...), 0o644)
+}

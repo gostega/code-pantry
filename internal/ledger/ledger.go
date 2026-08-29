@@ -19,12 +19,12 @@ import (
 
 // Presence is where one item's bytes were last seen on one target.
 type Presence struct {
-	CID        string
-	TargetID   string
-	Path       string
-	SizeBytes  int64
-	SHA256     string
-	LastSeen   time.Time
+	CID          string
+	TargetID     string
+	Path         string
+	SizeBytes    int64
+	SHA256       string
+	LastSeen     time.Time
 	TargetOnline bool
 }
 
@@ -32,7 +32,7 @@ type Presence struct {
 // copies.
 type Row struct {
 	model.Item
-	Copies   []Presence
+	Copies    []Presence
 	FirstSeen time.Time
 	LastSeen  time.Time
 }
@@ -240,6 +240,78 @@ func (s *Store) AdoptCID(from, to string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// Target is a medium as the ledger remembers it.
+//
+// Note what is NOT here: mode, fill and mirror_policy. Those live in the
+// medium's own marker file and nowhere else (ADR-0004). Caching them would
+// create a second, staler answer to "is this drive armed to delete things",
+// and that is not a question worth being nearly right about.
+type Target struct {
+	CID      string
+	ID       string
+	Label    string
+	Root     string
+	Online   bool
+	LastSeen time.Time
+}
+
+// Targets returns every medium the ledger has ever seen, ordered by id.
+//
+// Offline media are included and are the normal case: most of the pantry is
+// unplugged most of the time, and a target list that showed only what is
+// currently mounted would answer a question nobody asked.
+func (s *Store) Targets() ([]Target, error) {
+	rows, err := s.db.Query(`SELECT cid,id,label,root,online,last_seen FROM targets ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Target
+	for rows.Next() {
+		var t Target
+		var online int
+		var seen string
+		if err := rows.Scan(&t.CID, &t.ID, &t.Label, &t.Root, &online, &seen); err != nil {
+			return nil, err
+		}
+		t.Online = online == 1
+		t.LastSeen, _ = time.Parse(stamp, seen)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// TargetByID looks a medium up by the id in its marker file.
+func (s *Store) TargetByID(id string) (Target, bool, error) {
+	var t Target
+	var online int
+	var seen string
+	err := s.db.QueryRow(`SELECT cid,id,label,root,online,last_seen FROM targets WHERE id=?`, id).
+		Scan(&t.CID, &t.ID, &t.Label, &t.Root, &online, &seen)
+	if err == sql.ErrNoRows {
+		return t, false, nil
+	}
+	if err != nil {
+		return t, false, err
+	}
+	t.Online = online == 1
+	t.LastSeen, _ = time.Parse(stamp, seen)
+	return t, true, nil
+}
+
+// SetTargetsOffline marks every target offline. Called before a sweep re-marks
+// the ones that answered, so a medium that has been unplugged since the last
+// run stops claiming to be reachable.
+//
+// It does not touch last_seen: that is the date the drawer question turns on
+// — "when did I last actually have this drive in my hand" — and overwriting it
+// with the moment we noticed the drive was absent would destroy the only
+// number worth having.
+func (s *Store) SetTargetsOffline() error {
+	_, err := s.db.Exec(`UPDATE targets SET online=0`)
+	return err
 }
 
 // UpsertTarget records a medium and whether it is reachable right now.

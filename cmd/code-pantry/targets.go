@@ -1,0 +1,161 @@
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/gostega/code-pantry/internal/app"
+	"github.com/gostega/code-pantry/internal/render"
+	"github.com/gostega/code-pantry/internal/target"
+)
+
+func cmdTargets(p *app.Pantry) error {
+	views, err := p.Targets()
+	if err != nil {
+		return err
+	}
+	rows := make([]render.TargetRow, 0, len(views))
+	for _, v := range views {
+		r := render.TargetRow{
+			ID:       v.ID,
+			Label:    v.Label,
+			Root:     v.Root,
+			Policy:   v.Policy(),
+			Online:   v.Online,
+			LastSeen: "never",
+		}
+		if !v.LastSeen.IsZero() {
+			r.LastSeen = v.LastSeen.Format("2006-01-02")
+		}
+		if v.Err != nil {
+			r.Err = v.Err.Error()
+		}
+		rows = append(rows, r)
+	}
+	render.Targets(os.Stdout, rows)
+	return p.Flush()
+}
+
+// cmdTargetShow reports what a medium says about itself, and — when it says
+// nothing — that it would be refused for writes. This is the surface that makes
+// the safety property visible before it has to be relied on.
+func cmdTargetShow(p *app.Pantry, root string) error {
+	m, err := target.Read(root)
+	if errors.Is(err, target.ErrNoMarker) {
+		fmt.Printf("%s is NOT a code-pantry target.\n\n", root)
+		fmt.Println("  No " + target.MarkerName + ", so nothing will ever be written here.")
+		fmt.Println("  That is the safety property, not a problem to work around: a drive")
+		fmt.Println("  plugged in for some other reason cannot be filled by this tool.")
+		fmt.Println()
+		fmt.Printf("  code-pantry target add %s     to make it one\n", root)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s\n\n", root)
+	fmt.Printf("  id            %s\n", m.ID)
+	fmt.Printf("  cid           %s\n", m.CID)
+	if m.Label != "" {
+		fmt.Printf("  label         %s\n", m.Label)
+	}
+	fmt.Printf("  role          %s\n", m.Role)
+	fmt.Printf("  mode          %s\n", m.Mode)
+	fmt.Printf("  fill          %s\n", m.Fill)
+	if m.MirrorPolicy != "" {
+		fmt.Printf("  mirror        %s\n", m.MirrorPolicy)
+	}
+	if m.CapacityHint != "" {
+		fmt.Printf("  capacity      %s\n", m.CapacityHint)
+	}
+	if m.Reserve != "" {
+		fmt.Printf("  reserve       %s\n", m.Reserve)
+	}
+	if m.Armed() {
+		fmt.Println()
+		fmt.Println("  ARMED: this medium deletes anything policy does not call for, without")
+		fmt.Println("  asking, on attach. That was decided when it was armed, and there is no")
+		fmt.Println("  prompt at use time by design. Change it here if it is not what you want.")
+	}
+	if !m.Writable() {
+		fmt.Println()
+		fmt.Printf("  Nothing is written to this medium: mode is %s.\n", m.Mode)
+	}
+	return nil
+}
+
+func cmdTargetAdd(p *app.Pantry, root string, opts app.AddTargetOptions, assumeYes bool) error {
+	if root == "" {
+		return errors.New("target add needs a path: code-pantry target add /media/you/DRIVE")
+	}
+	if !assumeYes {
+		ok, err := confirmTarget(root, opts)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fmt.Println("nothing written.")
+			return nil
+		}
+	}
+	m, err := p.AddTarget(root, opts)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s is now target %q\n", root, m.ID)
+	fmt.Printf("  wrote %s\n", target.MarkerPath(root))
+	fmt.Printf("  cid %s — this medium keeps that identity wherever it is mounted\n", m.CID)
+	if m.Armed() {
+		fmt.Println()
+		fmt.Println("  ARMED. On attach this medium will delete anything policy does not call")
+		fmt.Println("  for, unattended and without asking. You have just made that decision;")
+		fmt.Println("  it will not be put to you again.")
+	}
+	return p.Flush()
+}
+
+// confirmTarget asks before writing a marker.
+//
+// The confirmation lives HERE, at configure time, and nowhere near the code
+// that later writes to this drive — AGENTS.md principle 5, ADR-0010. Arming a
+// medium is a decision, so it is interactive; using one is not, so it never is.
+//
+// With no terminal there is no one to ask, so it refuses rather than blocks.
+// A run under a systemd timer that hangs forever waiting for a keypress is the
+// failure mode ADR-0010 exists to make unreachable.
+func confirmTarget(root string, opts app.AddTargetOptions) (bool, error) {
+	if !isTTY(os.Stdin) {
+		return false, errors.New("target add needs a terminal to confirm on, or -yes to say you have already decided")
+	}
+	fmt.Printf("Make %s a code-pantry target?\n\n", root)
+	fmt.Println("  This writes " + target.MarkerName + " at its root. From then on this tool may")
+	fmt.Println("  write to this medium, and only to media carrying such a file.")
+	if opts.MirrorPolicy == target.MirrorHard {
+		fmt.Println()
+		fmt.Println("  YOU ARE ARMING A HARD MIRROR. On attach this medium will DELETE anything")
+		fmt.Println("  policy does not call for, unattended, with no further confirmation — that")
+		fmt.Println("  is the point of it, and this is the only time you will be asked.")
+	}
+	fmt.Print("\nType yes to continue: ")
+
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil {
+		return false, err
+	}
+	return strings.EqualFold(strings.TrimSpace(line), "yes"), nil
+}
+
+// isTTY reports whether f is an interactive terminal.
+//
+// Done by mode bits rather than a dependency: golang.org/x/term is one more
+// thing in a tree ADR-0001 wants small enough to audit, for four lines.
+func isTTY(f *os.File) bool {
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return fi.Mode()&os.ModeCharDevice != 0
+}
