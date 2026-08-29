@@ -42,6 +42,7 @@ Commands:
   drift        uses of superseded field names in inventory.yaml
   export       write the self-contained static index
   place        what would be copied to each medium, and why
+  replicate    write the ledger snapshot onto attached media
   version      print the version
 
 Flags:
@@ -143,7 +144,7 @@ func run() error {
 	// findings evaporate is worse than no scan at all.
 	writes := map[string]bool{
 		"init": true, "sync": true, "scan": true, "export": true,
-		"target": true, "place": true,
+		"target": true, "place": true, "replicate": true,
 	}[cmd]
 
 	p, err := app.Open(app.Options{
@@ -185,6 +186,8 @@ func run() error {
 		return cmdTargets(p)
 	case "place":
 		return cmdPlace(p, *dryRun)
+	case "replicate":
+		return cmdReplicate(p)
 	case "target":
 		switch arg(1) {
 		case "add":
@@ -339,6 +342,9 @@ func cmdScan(p *app.Pantry) error {
 		fmt.Fprintln(os.Stderr, "  ! ", e)
 	}
 	fmt.Println("  wrote", p.DiscoveredYAML())
+	// Replication is on by default: a medium that arrives carrying bytes and
+	// no catalogue is mute, and the fix costs a few megabytes.
+	reportReplication(p)
 	render.Misplacements(os.Stdout, res.MisplacementViews())
 	fmt.Println()
 	printDiscoveries(res)

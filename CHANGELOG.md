@@ -37,6 +37,12 @@ have edited.
 ## Unreleased
 
 ### Added
+- Every attached medium now carries a readable copy of the catalogue —
+  `manifests/ledger.yaml`, a self-contained `index.html` and a `README.txt`. A
+  drive found in a drawer can tell you what the whole pantry holds, **including
+  what is not on that drive**, which is usually the more useful half. No
+  database is ever written to a medium: two copies of the truth is worse than
+  one.
 - Placement. A medium says what it accepts — hand-applied labels, and rules
   like `recoverability == not_recoverable_offline && size < 5G` so that
   "everything irreplaceable under 5 GB" does not mean labelling four hundred

@@ -205,3 +205,32 @@ func cmdPlace(p *app.Pantry, dryRun bool) error {
 	}
 	return p.Flush()
 }
+
+func cmdReplicate(p *app.Pantry) error {
+	if !reportReplication(p) {
+		return nil
+	}
+	return p.Flush()
+}
+
+// reportReplication writes the snapshot onto attached replicas and says what it
+// did. It never fails the run: a medium that cannot be written is one medium,
+// and the pantry is unaffected (AGENTS.md principle 7).
+func reportReplication(p *app.Pantry) bool {
+	results, err := p.Replicate()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "  ! replication:", err)
+		return false
+	}
+	for _, r := range results {
+		switch {
+		case r.Err != nil:
+			fmt.Fprintf(os.Stderr, "  ! %s: %v\n", r.TargetID, r.Err)
+		case r.Skipped != "":
+			fmt.Printf("  %-14s snapshot skipped — %s\n", r.TargetID, r.Skipped)
+		case len(r.Wrote) > 0:
+			fmt.Printf("  %-14s snapshot written (%d file(s))\n", r.TargetID, len(r.Wrote))
+		}
+	}
+	return true
+}
