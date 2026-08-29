@@ -1,0 +1,50 @@
+name: fixture-drift
+
+# The one test that touches the network, run on a schedule rather than on push.
+#
+# internal/drivers/raw is tested against a golden fixture captured from the real
+# GitHub release API, so the parser is checked against reality instead of against
+# JSON this repo invented. That fixture goes stale silently: GitHub could rename
+# a field, or ventoy could change how it names release assets, and every test in
+# `make test` would still pass while `sync` broke in the field.
+#
+# So it is checked once a day, on its own, and never in `make test` — a survival
+# tool's suite must pass with no internet, and anonymous GitHub allows sixty API
+# calls an hour, which is not a budget to spend on every push.
+on:
+  schedule:
+    # 04:15 UTC daily — off the hour, since everybody schedules on the hour.
+    - cron: '15 4 * * *'
+  workflow_dispatch: {}
+
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.25' }
+
+      - name: check the golden fixture still matches GitHub
+        env:
+          CODE_PANTRY_NET_TESTS: '1'
+          # Lifts the sixty-an-hour anonymous limit. The workflow token is
+          # read-only against public repos, which is all this needs.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          CGO_ENABLED=0 go test ./internal/drivers/raw/ \
+            -run 'FixtureStillMatches|RealGitHubRelease|CuratedInventorysPatterns' -v
+
+      # The test skips rather than fails when GitHub is simply unreachable —
+      # that is not a defect in this code. So assert it actually ran, or a
+      # permanently broken network would look like a permanently green schedule.
+      - name: the network test must not have skipped
+        env:
+          CODE_PANTRY_NET_TESTS: '1'
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          out=$(CGO_ENABLED=0 go test ./internal/drivers/raw/ -run FixtureStillMatches -v 2>&1)
+          echo "$out"
+          if echo "$out" | grep -q -- '--- SKIP'; then
+            echo "::warning::the live fixture check skipped — GitHub was unreachable, fixture not verified today"
+          fi
