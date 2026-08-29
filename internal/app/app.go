@@ -43,6 +43,14 @@ type Pantry struct {
 	// always-online target so that presence has somewhere to hang.
 	LocalTargetID string
 
+	// ConfigPath is the settings file this run resolved to, and ConfigSource
+	// which rung of the ladder chose it. Reported by status: which config file
+	// is actually in play is the question behind most of an afternoon lost to
+	// a setting that appeared not to take effect. ConfigPath may name a file
+	// that does not exist — that is a normal state, not an error.
+	ConfigPath   string
+	ConfigSource config.Source
+
 	// Raw is the raw driver. Exposed so a test can point it at a local server:
 	// nothing in this package's tests may reach the network, and a sync that
 	// silently did would be both slow and a liar about what it proved.
@@ -59,8 +67,13 @@ func (p *Pantry) DiscoveredYAML() string {
 
 // Options configures how a pantry is opened.
 type Options struct {
-	SettingsPath  string
+	// ConfigPath is the -config flag, empty when not given. The resolution
+	// ladder in config.ResolveSettingsPath takes it from there.
+	ConfigPath    string
 	InventoryPath string
+	// Pantry names which configured shelf to work against, empty for the
+	// default. Only meaningful when settings declare `pantries:`.
+	Pantry string
 	// Base overrides the root recorded in settings AND any absolute roots
 	// pinned in the inventory. Passing -base means "this pantry lives here",
 	// and half-honouring it would put the ledger in one place and the content
@@ -86,8 +99,16 @@ type RootNote struct {
 // inventoryPath may be empty or absent, in which case the pantry runs on
 // discovery alone — a valid state, and the one a brand-new pantry is in.
 func Open(opts Options) (*Pantry, error) {
-	s, err := config.LoadSettings(opts.SettingsPath)
+	configPath, configSource := config.ResolveSettingsPath(opts.ConfigPath)
+	s, err := config.LoadSettings(configPath)
 	if err != nil {
+		return nil, err
+	}
+	// Which shelf, before which base: -base is a per-run override of whichever
+	// pantry was selected, so selecting first keeps `-pantry go-bag -base /tmp`
+	// meaning "the go-bag pantry, temporarily over there" rather than silently
+	// dropping one of the two flags.
+	if s, err = s.Select(opts.Pantry); err != nil {
 		return nil, err
 	}
 	if opts.Base != "" {
@@ -97,6 +118,8 @@ func Open(opts Options) (*Pantry, error) {
 		Settings:      s,
 		Inventory:     &config.Inventory{},
 		LocalTargetID: "local",
+		ConfigPath:    configPath,
+		ConfigSource:  configSource,
 		Raw:           rawdriver.Driver{Token: os.Getenv("GITHUB_TOKEN")},
 	}
 
@@ -113,10 +136,15 @@ func Open(opts Options) (*Pantry, error) {
 	if opts.Base != "" {
 		// An explicit -base relocates the whole pantry.
 		p.Roots = config.Roots{}.Resolve(s.Base)
-		p.RootNotes = compareRoots(pinned, p.Roots)
 	} else {
 		p.Roots = pinned.Resolve(s.Base)
 	}
+	// Compared in both branches, not only under -base. Resolve now refuses to
+	// move the ledger off the pantry (ADR-0002), so a `manifests:` root pinned
+	// in the inventory is disregarded even when nothing else is — and being
+	// disregarded silently is how someone spends an evening wondering where
+	// their ledger went.
+	p.RootNotes = compareRoots(pinned, p.Roots)
 
 	if opts.CreateDirs {
 		if err := os.MkdirAll(p.Roots.Manifests, 0o755); err != nil {
@@ -183,6 +211,37 @@ func (p *Pantry) Init() ([]string, error) {
 		made = append(made, readme)
 	}
 	return made, nil
+}
+
+// WriteSettingsFile records this run's settings at the resolved config path,
+// so the pantry base is written down rather than living only in whoever's
+// shell history. It reports whether it wrote anything.
+//
+// It never overwrites and it is never fatal: a pantry with no settings file
+// works fine on defaults, and refusing to initialise because the config
+// directory is read-only would be the tool failing at the one job — having a
+// shelf — for the sake of a preferences file.
+func (p *Pantry) WriteSettingsFile() (bool, error) {
+	if p.ConfigPath == "" {
+		return false, nil
+	}
+	if _, err := os.Stat(p.ConfigPath); err == nil {
+		return false, nil
+	}
+	s := p.Settings
+	// Write the base that was actually used, which may have come from -base
+	// rather than from any file. That is the point: -base is how you say where
+	// the pantry is the first time, and init is what makes it stick.
+	if name := s.ActivePantry(); name != "" {
+		pc := s.Pantries[name]
+		pc.Base = s.Base
+		s.Pantries[name] = pc
+		s.Base = ""
+	}
+	if err := config.WriteSettings(p.ConfigPath, s); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Reconcile loads the curated inventory into the ledger, reusing each item's
@@ -410,8 +469,8 @@ func (p *Pantry) recordDiscoveries(ds []scan.Discovery) error {
 	for _, d := range ds {
 		name := discoveryName(d.RelPath)
 		it := model.Item{
-			Name:  name,
-			Kind:  d.DetectedKind,
+			Name:   name,
+			Kind:   d.DetectedKind,
 			Driver: model.DriverRaw,
 			// Deliberately NOT d.Suggested.Recoverability. The suggestion is a
 			// proposal for a human; the ledger records what is known, and what

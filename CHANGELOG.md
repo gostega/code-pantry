@@ -37,6 +37,15 @@ have edited.
 ## Unreleased
 
 ### Added
+- `-config` names the settings file, and settings resolve through one order:
+  `-config`, `$CODE_PANTRY_CONFIG`, `$XDG_CONFIG_HOME/code-pantry/settings.yaml`,
+  then built-in defaults. `status` prints which file is in play and which rung
+  chose it. Before this there was effectively no settings file unless a flag was
+  passed.
+- `init` writes a settings file recording where the pantry is, so the base stops
+  living only in the `-base` flag of whoever ran it. It never overwrites one.
+- Several pantries: `pantries:` and `default_pantry:` in settings, selected with
+  `-pantry`. `-base` stays a per-run override of the selected shelf.
 - `sync` now fetches `raw` items — ISOs, release binaries, model weights, the
   bulk of what a pantry actually holds. It downloads, checksums, stores and
   retains: a file already on the shelf is kept rather than fetched again, and a

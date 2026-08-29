@@ -11,15 +11,48 @@ import (
 )
 
 // ADR-0003, AGENTS.md principle 1: there must be no way to write
-// inventory.yaml. This is the structural guarantee, checked structurally —
-// nothing in the package may marshal an Inventory.
+// inventory.yaml. This is the structural guarantee, checked structurally.
+//
+// settings.go DOES marshal, and legitimately: settings are preferences about
+// behaviour, not a decision record with prose reasons in it, so nothing is lost
+// when the tool rewrites them. config.go is the file that holds the curated
+// inventory's types, and it is the one that must never learn to serialise.
+// Keeping the allowance to a named file rather than dropping the check is the
+// point — a marshaller appearing in a third file still fails.
 func TestNothingMarshalsTheCuratedInventory(t *testing.T) {
+	const mayMarshalSettings = "./settings.go"
+
 	out, _ := exec.Command("grep", "-rn", "-e", "yaml.Marshal", "-e", "yaml.NewEncoder", ".").Output()
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		if line == "" || strings.Contains(line, "_test.go") {
 			continue
 		}
-		t.Errorf("config must never serialise the curated inventory (ADR-0003): %s", line)
+		file, _, _ := strings.Cut(line, ":")
+		if file != mayMarshalSettings {
+			t.Errorf("config must never serialise the curated inventory (ADR-0003): %s", line)
+			continue
+		}
+		// Even in settings.go, what is marshalled must be settings. An
+		// Inventory reaching an encoder through this door would satisfy the
+		// filename check and break the principle.
+		for _, forbidden := range []string{"Inventory", "inv", "Item", "Repos", "Assets"} {
+			if strings.Contains(line, forbidden) {
+				t.Errorf("settings.go may marshal Settings and nothing else (ADR-0003): %s", line)
+			}
+		}
+	}
+}
+
+// The other half of the same guarantee: no method may make an Inventory
+// self-serialising behind the package's back.
+func TestInventoryHasNoMarshaller(t *testing.T) {
+	var inv any = &Inventory{}
+	if _, ok := inv.(interface{ MarshalYAML() (any, error) }); ok {
+		t.Error("Inventory must not implement MarshalYAML (ADR-0003)")
+	}
+	var it any = &model.Item{}
+	if _, ok := it.(interface{ MarshalYAML() (any, error) }); ok {
+		t.Error("model.Item must not implement MarshalYAML (ADR-0003)")
 	}
 }
 

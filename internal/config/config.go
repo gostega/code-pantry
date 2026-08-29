@@ -21,10 +21,10 @@ import (
 // They are separate fields rather than a map so that repointing critical assets
 // at a portable drive is a config change, not a data-model change (Q3).
 type Roots struct {
-	Source          string `yaml:"source"`
-	Assets          string `yaml:"assets"`
-	CriticalAssets  string `yaml:"critical_assets"`
-	Manifests       string `yaml:"manifests"`
+	Source         string `yaml:"source"`
+	Assets         string `yaml:"assets"`
+	CriticalAssets string `yaml:"critical_assets"`
+	Manifests      string `yaml:"manifests"`
 }
 
 // Storage is the `storage:` block of inventory.yaml.
@@ -149,10 +149,26 @@ func LoadInventory(path string) (*Inventory, error) {
 	return &inv, nil
 }
 
+// ManifestsDir is where the ledger lives, and it is not configurable.
+//
+// The three content roots are relocatable on purpose — repointing critical
+// assets at a portable drive is a config change, not a data-model change (Q3).
+// The ledger is not. ADR-0002 put it beside the content so that whoever is
+// holding the disk can read what is on it with no binary and no other machine;
+// a ledger moved somewhere else makes the disk mute, and mute on the day of an
+// outage is the whole failure this tool exists to avoid.
+//
+// So a `manifests:` root pinned in inventory.yaml is REPORTED and not obeyed —
+// see Roots.Resolve and the RootNote it produces.
+func ManifestsDir(base string) string { return filepath.Join(base, "manifests") }
+
 // Resolve turns the configured roots into absolute paths beneath a pantry base
 // directory, filling any that were left blank. Blank roots are the normal case
 // on a single-disk setup (Q14) — the three classes stay logically separate so
 // that repointing one at a portable drive later is a one-line change.
+//
+// Manifests is the exception and always lands at <base>/manifests, whatever the
+// file says. See ManifestsDir.
 func (r Roots) Resolve(base string) Roots {
 	pick := func(configured, def string) string {
 		if configured == "" {
@@ -164,7 +180,7 @@ func (r Roots) Resolve(base string) Roots {
 		Source:         pick(r.Source, "source"),
 		Assets:         pick(r.Assets, "assets"),
 		CriticalAssets: pick(r.CriticalAssets, "critical-assets"),
-		Manifests:      pick(r.Manifests, "manifests"),
+		Manifests:      ManifestsDir(base),
 	}
 }
 

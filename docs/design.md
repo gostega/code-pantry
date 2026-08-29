@@ -92,6 +92,47 @@ That last point is load-bearing: `scan` declines to hash anything over
 `hash_limit_bytes`, so treating "I did not look" as "there is no checksum" would
 strip the sums off precisely the largest and least replaceable items.
 
+## Where settings come from, and what cannot move
+
+Settings resolve in one order and one order only:
+
+```
+-config <path>   →   $CODE_PANTRY_CONFIG   →   $XDG_CONFIG_HOME/code-pantry/settings.yaml   →   built-in defaults
+```
+
+The ladder is about **precedence, not presence**. It does not fall through to
+the next rung because a file is missing — an explicit `-config` pointing at a
+typo must not silently pick up somebody else's settings. A missing file at the
+chosen rung means defaults, which is a normal state: the tool has to work before
+anyone has configured it.
+
+`status` prints the resolved path and the rung that chose it. That line exists
+because "which config file is actually in play" is the question behind most of an
+afternoon lost to a setting that appeared not to take effect.
+
+**Two files, two rules.** `settings.yaml` is preferences about behaviour and the
+tool *does* write it — `init` creates one recording the pantry base, and refuses
+to overwrite an existing one, because it may have been hand-edited.
+`inventory.yaml` is the decision record and the tool never writes it (ADR-0003).
+A test in `internal/config` enforces the difference structurally: only
+`settings.go` may reach a YAML encoder, and only for a `Settings`.
+
+**Several pantries, one at a time.** `pantries:` names shelves; `default_pantry:`
+says which is used without `-pantry`. Top-level `base:` is the single-pantry
+shorthand and is refused alongside `pantries:`, so precedence is never a puzzle.
+With several configured and no default, the tool asks rather than guesses:
+picking alphabetically would mean the shelf you write to changes the day you add
+one. `-base` remains a per-run override *of the selected pantry*, so
+`-pantry go-bag -base /tmp/x` means "that pantry, temporarily over there".
+
+**The ledger does not move.** The three content roots are relocatable — pointing
+critical assets at a portable drive is a config change, not a data-model change.
+`manifests/` is not, and `Roots.Resolve` disregards a `manifests:` root pinned in
+the inventory rather than obeying it, reporting a note when it does. ADR-0002 put
+the ledger beside the content so that whoever is *holding the disk* can read what
+is on it with no binary and no other machine; a relocated ledger makes the disk
+mute, and mute on the day of an outage is the failure the tool exists to avoid.
+
 ## Deliberate deviations from house conventions
 
 *Per "deviating is fine; deviating silently is not".*

@@ -29,7 +29,7 @@ func pantry(t *testing.T, inventory string) *Pantry {
 			t.Fatal(err)
 		}
 	}
-	p, err := Open(Options{Base: base, InventoryPath: invPath, CreateDirs: true})
+	p, err := Open(Options{Base: base, InventoryPath: invPath, ConfigPath: isolatedConfig(t), CreateDirs: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestReadOnlyCommandOnAMissingPantryDoesNotCreateIt(t *testing.T) {
 	// Pointing at an unmounted medium must report that, not quietly create an
 	// empty pantry on the mountpoint.
 	base := filepath.Join(t.TempDir(), "not-mounted")
-	p, err := Open(Options{Base: base, CreateDirs: false})
+	p, err := Open(Options{Base: base, ConfigPath: isolatedConfig(t), CreateDirs: false})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +523,7 @@ func movementPantry(t *testing.T, body []byte) (*Pantry, func(inv string)) {
 	rewrite("    storage_class: assets\n    recoverability: unknown\n")
 
 	open := func() *Pantry {
-		p, err := Open(Options{Base: base, InventoryPath: invPath, CreateDirs: true})
+		p, err := Open(Options{Base: base, InventoryPath: invPath, ConfigPath: isolatedConfig(t), CreateDirs: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -722,4 +722,16 @@ func TestMovingTheBytesYourselfResolvesTheMisplacement(t *testing.T) {
 	if rows[0].Copies[0].Path != "critical-assets/rescue-iso" {
 		t.Errorf("ledger path = %q, want the new location", rows[0].Copies[0].Path)
 	}
+}
+
+// isolatedConfig gives a test its own settings path.
+//
+// Without it Open falls through the resolution ladder to
+// $XDG_CONFIG_HOME/code-pantry/settings.yaml — which on a developer's machine
+// is a real file. A test suite that reads whatever the person running it
+// happens to have configured passes or fails for reasons that are not in the
+// repository.
+func isolatedConfig(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "settings.yaml")
 }

@@ -5,9 +5,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 
 	"github.com/gostega/code-pantry/internal/app"
@@ -40,11 +40,16 @@ Commands:
 
 Flags:
   -inventory   path to the curated inventory (default ./inventory.yaml)
-  -settings    path to settings.yaml (default <base>/settings.yaml)
+  -config      path to settings.yaml
+  -pantry      which configured pantry to work against
   -base        pantry root, overriding settings
   -item        limit sync to one item
 
-The tool never writes inventory.yaml. It is your decision record; `+"`review`"+`
+Settings resolve in one order: -config, then $CODE_PANTRY_CONFIG, then
+$XDG_CONFIG_HOME/code-pantry/settings.yaml, then built-in defaults. The status
+command prints which one is in play. A missing settings file is normal, not an error.
+
+The tool never writes inventory.yaml. It is your decision record; ` + "`review`" + `
 emits YAML for you to paste. See docs/adr/0003.
 `
 
@@ -58,7 +63,9 @@ func main() {
 func run() error {
 	var (
 		inventory = flag.String("inventory", "inventory.yaml", "curated inventory path")
-		settings  = flag.String("settings", "", "settings.yaml path")
+		cfg       = flag.String("config", "", "settings.yaml path")
+		settings  = flag.String("settings", "", "deprecated alias for -config")
+		pantry    = flag.String("pantry", "", "which configured pantry to work against")
 		base      = flag.String("base", "", "pantry root, overriding settings")
 		item      = flag.String("item", "", "limit to one item")
 	)
@@ -75,9 +82,12 @@ func run() error {
 		return nil
 	}
 
-	settingsPath := *settings
-	if settingsPath == "" && *base != "" {
-		settingsPath = filepath.Join(*base, "settings.yaml")
+	// -settings was the old spelling. Kept working rather than removed: this
+	// is a tool whose whole point is being reachable on a bad day, and a flag
+	// that errors out because it was renamed is a bad day made worse.
+	configPath := *cfg
+	if configPath == "" {
+		configPath = *settings
 	}
 
 	// Commands that persist anything must be allowed to create the manifests
@@ -90,8 +100,9 @@ func run() error {
 	writes := map[string]bool{"init": true, "sync": true, "scan": true, "export": true}[cmd]
 
 	p, err := app.Open(app.Options{
-		SettingsPath:  settingsPath,
+		ConfigPath:    configPath,
 		InventoryPath: *inventory,
+		Pantry:        *pantry,
 		Base:          *base,
 		CreateDirs:    writes,
 	})
@@ -147,6 +158,16 @@ func cmdInit(p *app.Pantry) error {
 	if err != nil {
 		return err
 	}
+	// Establish a settings file as part of initialising, so the pantry base is
+	// written down somewhere rather than living only in the -base flag of
+	// whoever ran init. Existing settings are never overwritten; they may have
+	// been hand-edited, and `init` run twice must not be how you find out.
+	switch wrote, err := p.WriteSettingsFile(); {
+	case err != nil:
+		fmt.Fprintln(os.Stderr, "note: settings not written:", err)
+	case wrote:
+		made = append(made, p.ConfigPath)
+	}
 	if len(made) == 0 {
 		fmt.Printf("pantry already initialised at %s\n", p.Settings.Base)
 	} else {
@@ -172,7 +193,30 @@ func cmdStatus(p *app.Pantry) error {
 		return err
 	}
 	render.Status(os.Stdout, rows, sum, p.Drift, p.Store.Generation())
+	printConfig(os.Stdout, p)
 	return nil
+}
+
+// printConfig says which settings file is in play, and which pantry. Silence
+// here is how an afternoon gets lost to a setting that appeared not to take
+// effect because a second config file was winning.
+func printConfig(w io.Writer, p *app.Pantry) {
+	fmt.Fprintln(w)
+	if p.ConfigPath == "" {
+		fmt.Fprintf(w, "  config    %s\n", p.ConfigSource)
+	} else {
+		state := ""
+		if _, err := os.Stat(p.ConfigPath); os.IsNotExist(err) {
+			state = "  (does not exist — using defaults)"
+		}
+		fmt.Fprintf(w, "  config    %s   via %s%s\n", p.ConfigPath, p.ConfigSource, state)
+	}
+	if n := p.Settings.ActivePantry(); n != "" {
+		fmt.Fprintf(w, "  pantry    %s   %s\n", n, p.Settings.Base)
+	} else {
+		fmt.Fprintf(w, "  pantry    %s\n", p.Settings.Base)
+	}
+	fmt.Fprintf(w, "  ledger    %s   (not relocatable — docs/adr/0002)\n", p.LedgerDB())
 }
 
 func cmdScan(p *app.Pantry) error {

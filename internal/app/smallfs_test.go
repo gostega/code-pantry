@@ -107,7 +107,7 @@ func TestAFullDiskDoesNotCostYouTheLedger(t *testing.T) {
     recoverability: unknown
 `), 0o644)
 
-	p, err := Open(Options{Base: base, InventoryPath: invPath, CreateDirs: true})
+	p, err := Open(Options{Base: base, InventoryPath: invPath, ConfigPath: isolatedConfig(t), CreateDirs: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestTheLedgerSurvivesEnospcIntact(t *testing.T) {
     recoverability: not_recoverable_offline
 `), 0o644)
 
-	p, err := Open(Options{Base: base, InventoryPath: invPath, CreateDirs: true})
+	p, err := Open(Options{Base: base, InventoryPath: invPath, ConfigPath: isolatedConfig(t), CreateDirs: true})
 	if err != nil {
 		t.Fatal(err)
 	}
