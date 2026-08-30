@@ -193,7 +193,8 @@ func planRows(pl app.Plan) ([]render.PlanRow, []render.PlanExtra, []render.PlanS
 	short := make([]render.PlanShortfall, 0, len(pl.Shortfalls))
 	for _, s := range pl.Shortfalls {
 		short = append(short, render.PlanShortfall{
-			Item: s.Item, Want: s.Want, Have: s.Have, Reason: s.Reason,
+			Item: s.Item, Want: s.Want, Have: s.Have,
+			Describe: s.Describe(), Reason: s.Reason,
 		})
 	}
 	return wants, extras, short

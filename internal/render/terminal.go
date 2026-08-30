@@ -352,7 +352,11 @@ type PlanExtra struct {
 type PlanShortfall struct {
 	Item       string
 	Want, Have int
-	Reason     string
+	// Describe already reads as a sentence — "wants 3 distinct medium_kind,
+	// would have 2" — because a bare pair of numbers cannot say which of the
+	// two things went wrong: too few media, or too few DIFFERENT media.
+	Describe string
+	Reason   string
 }
 
 // Plan writes what placement would do, and — when this is a dry run — says
@@ -443,12 +447,12 @@ func Plan(w io.Writer, wants []PlanRow, extras []PlanExtra, short []PlanShortfal
 
 	if len(short) > 0 {
 		fmt.Fprintf(w, "\nNOT ENOUGH COPIES — %d item(s)\n\n", len(short))
-		fmt.Fprintln(w, "  These ask for more copies than any medium will accept. That is a")
-		fmt.Fprintln(w, "  configuration gap, not work to schedule: nothing will fix it by running.")
+		fmt.Fprintln(w, "  These cannot reach the redundancy they ask for. That is a configuration")
+		fmt.Fprintln(w, "  gap, not work to schedule: nothing will fix it by running.")
 		fmt.Fprintln(w)
 		for _, s := range short {
-			fmt.Fprintf(w, "  %-28s wants %d, would have %d — %s\n",
-				truncate(s.Item, 28), s.Want, s.Have, s.Reason)
+			fmt.Fprintf(w, "  %-28s %s\n", truncate(s.Item, 28), s.Describe)
+			fmt.Fprintf(w, "  %-28s   %s\n", "", s.Reason)
 		}
 	}
 

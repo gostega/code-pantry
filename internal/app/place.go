@@ -45,14 +45,26 @@ type Extra struct {
 	WouldRemove bool
 }
 
-// Shortfall is an item that cannot reach the number of copies it asks for,
-// because not enough media accept it. It is a configuration problem, not a
-// transfer to schedule, and saying so is the point.
+// Shortfall is an item that cannot reach the redundancy it asks for. It is a
+// configuration problem, not a transfer to schedule, and saying so is the point.
 type Shortfall struct {
-	Item   string
-	Want   int
-	Have   int
-	Reason string
+	Item string
+	Want int
+	Have int
+	// Constraint names WHAT was not met — "" for a plain count, or the spread
+	// field that binds. "wants 3, would have 2" and "wants 3 distinct
+	// medium_kind, would have 2" are different problems with different fixes,
+	// and a number alone cannot tell you which one you have.
+	Constraint string
+	Reason     string
+}
+
+// Describe renders the shortfall the way it should be read aloud.
+func (s Shortfall) Describe() string {
+	if s.Constraint == "" {
+		return fmt.Sprintf("wants %d copies, would have %d", s.Want, s.Have)
+	}
+	return fmt.Sprintf("wants %d distinct %s, would have %d", s.Want, s.Constraint, s.Have)
 }
 
 // Plan is what placement would do.
@@ -196,18 +208,8 @@ func (p *Pantry) Plan() (Plan, error) {
 		}
 
 		if it.Copies > 0 {
-			// Distinct media that would hold it once the plan is carried out:
-			// the pantry counts, since a copy on the shelf is a copy.
-			places := len(wantOn)
-			if _, onPantry := held[p.LocalTargetID]; onPantry {
-				places++
-			}
-			if places < it.Copies {
-				pl.Shortfalls = append(pl.Shortfalls, Shortfall{
-					Item: it.Name, Want: it.Copies, Have: places,
-					Reason: "not enough media accept it — add a label, widen a rule, or pin it",
-				})
-			}
+			pl.Shortfalls = append(pl.Shortfalls,
+				p.shortfallsFor(it, wantOn, held, views)...)
 		}
 	}
 
@@ -255,6 +257,74 @@ func (p *Pantry) Plan() (Plan, error) {
 	})
 	sort.Slice(pl.Shortfalls, func(i, j int) bool { return pl.Shortfalls[i].Item < pl.Shortfalls[j].Item })
 	return pl, nil
+}
+
+// shortfallsFor checks an item's redundancy: the count, and any spread.
+//
+// The two are separate questions and both are asked. copies: 3 alone means
+// three targets and nothing more — which is what somebody who types "3" means,
+// and is the default precisely so nothing existing changes meaning. But three
+// targets can be three USB sticks out of one bag, and those are three copies
+// and ONE failure mode. `spread: [medium_kind]` is how you say you meant the
+// other thing.
+func (p *Pantry) shortfallsFor(it model.Item, wantOn map[string]string,
+	held map[string]ledger.Presence, views []TargetView) []Shortfall {
+
+	// Every medium that would hold it once the plan is carried out. The pantry
+	// counts when it already has the bytes: a copy on the shelf is a copy.
+	placed := make([]string, 0, len(wantOn)+1)
+	for id := range wantOn {
+		placed = append(placed, id)
+	}
+	if _, onPantry := held[p.LocalTargetID]; onPantry {
+		placed = append(placed, p.LocalTargetID)
+	}
+
+	var out []Shortfall
+	if len(placed) < it.Copies {
+		out = append(out, Shortfall{
+			Item: it.Name, Want: it.Copies, Have: len(placed),
+			Reason: "not enough media accept it — add a label, widen a rule, or pin it",
+		})
+	}
+
+	byID := map[string]*target.Marker{}
+	for i := range views {
+		byID[views[i].ID] = views[i].Marker
+	}
+
+	for _, field := range it.Spread {
+		// Count DISTINCT values, and count a medium that cannot answer as its
+		// own unknown rather than lumping every silent one together — three
+		// drives with no location recorded are not known to share a room, and
+		// pretending they do would invent a failure nobody has.
+		seen := map[string]bool{}
+		unknown := 0
+		for _, id := range placed {
+			m := byID[id]
+			if m == nil {
+				unknown++
+				continue
+			}
+			if v, ok := m.SpreadValue(field); ok && v != "" {
+				seen[v] = true
+			} else {
+				unknown++
+			}
+		}
+		distinct := len(seen) + unknown
+		if distinct < it.Copies {
+			reason := fmt.Sprintf("the media that accept it share a %s", field)
+			if unknown > 0 {
+				reason += fmt.Sprintf("; %d of them do not record one", unknown)
+			}
+			out = append(out, Shortfall{
+				Item: it.Name, Want: it.Copies, Have: distinct,
+				Constraint: field, Reason: reason,
+			})
+		}
+	}
+	return out
 }
 
 // acceptReason says whether a medium wants an item, and which mechanism said

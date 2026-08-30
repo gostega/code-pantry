@@ -59,6 +59,10 @@ Flags:
   -mode        auto | prompt | manual | report | frozen
   -fill        policy | top-up | mirror
   -mirror      soft | hard   (only with -fill mirror)
+  -accepts     labels this medium takes, comma-separated
+  -where       rule for what it takes, e.g. "recoverability == not_recoverable_offline"
+  -medium      what the drive IS: usb | hdd | ssd | optical | tape | paper | …
+  -location    where it normally lives, so copies can be spread across places
   -yes         skip the confirmation for target add
   -dry-run     print the plan and change nothing
 
@@ -96,6 +100,10 @@ func run() error {
 		mode      = flag.String("mode", "", "auto | prompt | manual | report | frozen")
 		fill      = flag.String("fill", "", "policy | top-up | mirror")
 		mirror    = flag.String("mirror", "", "soft | hard")
+		accepts   = flag.String("accepts", "", "comma-separated labels this medium accepts")
+		where     = flag.String("where", "", "rule for what this medium accepts, e.g. 'size < 5G'")
+		medium    = flag.String("medium", "", "usb | hdd | ssd | optical | tape | paper | network | other")
+		location  = flag.String("location", "", "where this medium normally lives, e.g. go-bag")
 		capacity  = flag.String("capacity", "", "capacity hint, e.g. 128G")
 		reserve   = flag.String("reserve", "", "keep this much free, e.g. 8G")
 		assumeYes = flag.Bool("yes", false, "skip the confirmation for target add")
@@ -220,6 +228,10 @@ func run() error {
 				Mode:         target.Mode(*mode),
 				Fill:         target.Fill(*fill),
 				MirrorPolicy: target.MirrorPolicy(*mirror),
+				Labels:       splitList(*accepts),
+				Where:        *where,
+				MediumKind:   target.MediumKind(*medium),
+				Location:     *location,
 				CapacityHint: *capacity,
 				Reserve:      *reserve,
 			}, *assumeYes)
@@ -466,4 +478,16 @@ func parseInterleaved() ([]string, error) {
 		rest = rest[1:]
 	}
 	return words, nil
+}
+
+// splitList turns a comma-separated flag into a slice, dropping blanks so that
+// a trailing comma is not a label called "".
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

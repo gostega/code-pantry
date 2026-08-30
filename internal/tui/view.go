@@ -220,8 +220,8 @@ func (m Model) planView() string {
 		}
 	}
 	for _, s := range m.plan.Shortfalls {
-		b.WriteString(styWait.Render(fmt.Sprintf("  %s wants %d copies, would have %d — %s\n",
-			s.Item, s.Want, s.Have, s.Reason)))
+		b.WriteString(styWait.Render(fmt.Sprintf("  %s %s\n", s.Item, s.Describe())))
+		b.WriteString(styMuted.Render(fmt.Sprintf("      %s\n", s.Reason)))
 	}
 	for _, pr := range m.plan.Problems {
 		b.WriteString(styAlarm.Render("  ! " + pr + "\n"))

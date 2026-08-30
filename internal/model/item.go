@@ -8,10 +8,10 @@ import (
 // Source describes where an item comes from. Which fields are meaningful
 // depends on the item's Driver.
 type Source struct {
-	URL         string `yaml:"url,omitempty"`
-	FilePattern string `yaml:"file_pattern,omitempty"`
+	URL         string   `yaml:"url,omitempty"`
+	FilePattern string   `yaml:"file_pattern,omitempty"`
 	Files       []string `yaml:"files,omitempty"`
-	Image       string `yaml:"image,omitempty"`
+	Image       string   `yaml:"image,omitempty"`
 }
 
 // Item is one thing in the pantry — repo or asset, curated or discovered.
@@ -24,10 +24,10 @@ type Item struct {
 	Driver Driver `yaml:"driver"`
 	Source Source `yaml:"source,omitempty"`
 
-	Group         string         `yaml:"group,omitempty"`
-	StorageClass  StorageClass   `yaml:"storage_class,omitempty"`
-	Priority      string         `yaml:"priority,omitempty"`
-	BootstrapRole BootstrapRole  `yaml:"bootstrap_role,omitempty"`
+	Group          string         `yaml:"group,omitempty"`
+	StorageClass   StorageClass   `yaml:"storage_class,omitempty"`
+	Priority       string         `yaml:"priority,omitempty"`
+	BootstrapRole  BootstrapRole  `yaml:"bootstrap_role,omitempty"`
 	Recoverability Recoverability `yaml:"recoverability,omitempty"`
 
 	// Placement (M2). Labels are hand-applied; copies is "keep in N places";
@@ -36,6 +36,21 @@ type Item struct {
 	Labels []string `yaml:"labels,omitempty"`
 	Copies int      `yaml:"copies,omitempty"`
 	Pin    []string `yaml:"pin,omitempty"`
+
+	// Spread names the medium fields the copies must DIFFER on.
+	//
+	// copies: 3 alone means three targets and nothing more, which is what
+	// somebody who writes "3" means. It is also satisfied by three USB sticks
+	// out of one bag, which die of the same batch, the same fire and the same
+	// format going obsolete. `spread: [medium_kind]` says no two of the three
+	// may be the same kind of thing.
+	//
+	// Count and spread are two ideas and this is why they are two fields:
+	// collapsing them would force everybody into one reading of "3", and it is
+	// the wrong one for the photograph you cannot take again.
+	//
+	// Legal values are target.SpreadFields — medium_kind and location.
+	Spread []string `yaml:"spread,omitempty"`
 
 	// Capability graph (M3). The audit is a solver over these — ADR-0006.
 	Requires []string `yaml:"requires,omitempty"`
@@ -136,10 +151,39 @@ func (it *Item) Validate() error {
 	if it.Copies < 0 {
 		problems = append(problems, "copies cannot be negative")
 	}
+	// A spread naming a field nothing can answer is a constraint that silently
+	// never binds — the same failure a broken `where` rule would be, and
+	// refused for the same reason: it leaves you believing you asked for
+	// something you did not.
+	for _, f := range it.Spread {
+		if !validSpreadField(f) {
+			problems = append(problems, fmt.Sprintf(
+				"spread field %q is not one of %s", f, strings.Join(SpreadFields, ", ")))
+		}
+	}
+	if len(it.Spread) > 0 && it.Copies < 2 {
+		problems = append(problems, "spread needs copies: 2 or more — there is nothing to spread one copy across")
+	}
 	if len(problems) > 0 {
 		return fmt.Errorf("item %q: %s", it.Name, strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// SpreadFields are the medium fields an item may ask its copies to differ on.
+//
+// Declared here rather than in internal/target so the model does not depend on
+// it; target.SpreadFields is asserted equal to this by a test, which keeps one
+// list in two places honest without an import that points the wrong way.
+var SpreadFields = []string{"medium_kind", "location"}
+
+func validSpreadField(f string) bool {
+	for _, v := range SpreadFields {
+		if v == f {
+			return true
+		}
+	}
+	return false
 }
 
 // RelPath is where the item's bytes live beneath a pantry root: its storage

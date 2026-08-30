@@ -211,6 +211,9 @@ accepts:
 role: replica       # pantry | replica   (only one medium is the pantry)
 manifest_scope: global  # global | local
 
+medium_kind: usb    # usb | hdd | ssd | optical | tape | paper | network | other
+location: go-bag    # free text — where this normally lives
+
 mode: auto          # auto | prompt | manual | report | frozen
 fill: mirror        # policy | top-up | mirror
 mirror_policy: hard # soft | hard   (only when fill: mirror)
@@ -269,6 +272,39 @@ comes to fewer than `N`, the plan reports a shortfall rather than picking media
 on the item's behalf. Choosing would mean the same item landing somewhere
 different each run as drives came and went — not something anyone could reason
 about on the day it mattered.
+
+### A count and a spread are two different things *(The maintainer, 2026-08-30)*
+
+> A person might want 3 different *medium types* — paper, usb, CD. Another
+> person might just want 3 copies irrespective of medium (3x different usbs
+> would be fine for them).
+
+Both are legitimate and `copies: 3` alone cannot mean both, so it means the
+first thing only: **three targets**. Three USB sticks satisfy it — and they are
+three copies and *one* failure mode, because they die of the same batch, the
+same fire and the same format going obsolete.
+
+`spread:` is how you ask for the other thing:
+
+```yaml
+  - name: wedding-photos
+    copies: 3
+    spread: [medium_kind]     # no two of the three may be the same kind of thing
+```
+
+Legal spread fields are `medium_kind` and `location`, both declared in the
+medium's own marker. The shortfall then names the **constraint**, not just a
+number — *"wants 3 distinct medium_kind, would have 1"* — because "buy another
+stick" and "burn a disc" are different fixes and a bare count cannot tell you
+which one you need.
+
+**The default is unchanged.** `copies: 3` with no `spread` behaves exactly as it
+did: someone who writes `3` and stops means three copies. The spread is the
+thing you discover you wanted after the fire, and it is available when you do.
+
+A medium that records no `location` counts as **unknown**, not as sharing a
+location with every other silent one — inventing a failure nobody has would be
+as bad as missing one they do.
 
 `code-pantry place` prints the plan: what would be copied to each attached
 medium and **why** (which pin, which label, which rule), what would be removed

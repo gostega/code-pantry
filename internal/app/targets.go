@@ -107,6 +107,13 @@ type AddTargetOptions struct {
 	Reserve      string
 	Labels       []string
 	Where        string
+
+	// MediumKind and Location are what make `spread` answerable — an item can
+	// ask for its copies to sit on different KINDS of thing, or in different
+	// places, and neither is knowable unless the medium says so when it is
+	// armed.
+	MediumKind target.MediumKind
+	Location   string
 }
 
 // AddTarget writes a marker to a medium and registers it.
@@ -164,6 +171,8 @@ func (p *Pantry) AddTarget(root string, opts AddTargetOptions) (target.Marker, e
 		Label:        opts.Label,
 		CapacityHint: opts.CapacityHint,
 		Role:         opts.Role,
+		MediumKind:   opts.MediumKind,
+		Location:     opts.Location,
 		Mode:         opts.Mode,
 		Fill:         opts.Fill,
 		MirrorPolicy: opts.MirrorPolicy,

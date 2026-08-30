@@ -103,6 +103,35 @@ const (
 	MirrorHard MirrorPolicy = "hard"
 )
 
+// MediumKind is what a medium physically IS.
+//
+// It exists because "three copies" and "three ways of failing" are not the same
+// thing, and only the second is what protects a photo. Three USB sticks from
+// one batch die of the same thing; a stick, a disc and a sheet of paper do not.
+// An item can ask for its copies to be spread across kinds, and that is
+// impossible unless media say which kind they are.
+//
+// It is declared, never inferred. A USB-attached hard disk is not a USB stick,
+// and nothing the OS reports tells the two apart in a way worth betting a
+// photograph on.
+type MediumKind string
+
+const (
+	KindUSB     MediumKind = "usb"     // flash stick
+	KindHDD     MediumKind = "hdd"     // spinning disk, internal or portable
+	KindSSD     MediumKind = "ssd"     // solid state drive
+	KindOptical MediumKind = "optical" // CD, DVD, BD-R
+	KindTape    MediumKind = "tape"
+	KindPaper   MediumKind = "paper"   // printed. Read-only by definition; recorded, never written
+	KindNetwork MediumKind = "network" // a NAS or a mount that is somebody else's disk
+	KindOther   MediumKind = "other"
+)
+
+// MediumKinds is the closed set, in the order a chooser should offer them.
+var MediumKinds = []MediumKind{
+	KindUSB, KindHDD, KindSSD, KindOptical, KindTape, KindPaper, KindNetwork, KindOther,
+}
+
 // ManifestScope is how much of the pantry a replica's snapshot describes.
 type ManifestScope string
 
@@ -148,6 +177,18 @@ type Marker struct {
 	WrittenBy string `yaml:"written_by,omitempty"`
 
 	CapacityHint string `yaml:"capacity_hint,omitempty"`
+
+	// MediumKind is what this thing physically is, and Location is where it
+	// normally lives — "home-desk", "go-bag", "mum's house". Both are written
+	// by a human when the medium is armed and neither is inferred.
+	//
+	// They exist to make `spread` answerable: three copies that share a kind
+	// die of the same batch, and three that share a location die of the same
+	// fire. Location is free text on purpose — nobody can enumerate the places
+	// somebody keeps a drive, and a wrong closed set would just be worked
+	// around with "other".
+	MediumKind MediumKind `yaml:"medium_kind,omitempty"`
+	Location   string     `yaml:"location,omitempty"`
 
 	Role          Role          `yaml:"role,omitempty"`
 	ManifestScope ManifestScope `yaml:"manifest_scope,omitempty"`
@@ -237,6 +278,17 @@ func (m *Marker) Validate() error {
 		return fmt.Errorf("target %q: role %q must be pantry or replica", m.ID, m.Role)
 	}
 
+	if m.MediumKind == "" {
+		m.MediumKind = KindOther
+	}
+	if !validKind(m.MediumKind) {
+		return fmt.Errorf("target %q: medium_kind %q must be one of %s",
+			m.ID, m.MediumKind, kindList())
+	}
+	if strings.ContainsAny(m.Location, "\n\r\x00") {
+		return fmt.Errorf("target %q has a location containing control characters", m.ID)
+	}
+
 	if m.ManifestScope == "" {
 		m.ManifestScope = ScopeGlobal
 	}
@@ -322,6 +374,44 @@ func (m Marker) AcceptsItem(it rule.Item, labels []string) bool {
 	}
 	return m.rule.Match(it)
 }
+
+func validKind(k MediumKind) bool {
+	for _, v := range MediumKinds {
+		if v == k {
+			return true
+		}
+	}
+	return false
+}
+
+func kindList() string {
+	out := make([]string, 0, len(MediumKinds))
+	for _, k := range MediumKinds {
+		out = append(out, string(k))
+	}
+	return strings.Join(out, ", ")
+}
+
+// SpreadValue returns what this medium counts as for one spread field, so that
+// two media sharing a value cannot both satisfy a spread constraint.
+func (m Marker) SpreadValue(field string) (string, bool) {
+	switch field {
+	case "medium_kind":
+		return string(m.MediumKind), true
+	case "location":
+		// An unset location is not "the same place as every other unset one" —
+		// it is unknown, and treating unknown as a shared value would silently
+		// collapse three unlabelled drives into one failure mode.
+		if m.Location == "" {
+			return "", false
+		}
+		return m.Location, true
+	}
+	return "", false
+}
+
+// SpreadFields are the marker fields an item may ask its copies to differ on.
+var SpreadFields = []string{"medium_kind", "location"}
 
 func orUnknown(s string) string {
 	if s == "" {
@@ -480,6 +570,10 @@ func writeMarker(path string, m Marker) error {
 		"# mode: auto + fill: mirror + mirror_policy: hard DELETES WITHOUT ASKING,\n" +
 		"# unattended, by design. Arming it is the decision; using it is not. If that\n" +
 		"# is not what you want, this file is where you say so.\n" +
+		"#\n" +
+		"# medium_kind and location are what let an item ask for its copies to be\n" +
+		"# SPREAD rather than merely counted. Three usb sticks are three copies but\n" +
+		"# one failure mode; a stick, a disc and a printout are three of both.\n" +
 		"#\n" +
 		"# created / updated / written_by / schema_version say how old this file is and\n" +
 		"# what made it. A newer code-pantry can read an older marker; an OLDER one\n" +

@@ -14,6 +14,16 @@ Everything below is what v0.1.0 will contain. `v0.1.0-rc1` (2026-08-25) was cut
 from part of it; it is a tag, not a release.
 
 ### Added
+- `spread:` alongside `copies:`. `copies: 3` means three media, which three USB
+  sticks satisfy — three copies, but one failure mode: same batch, same fire,
+  same format going obsolete. `spread: [medium_kind]` says no two of them may be
+  the same kind of thing, and `spread: [location]` that no two may be in the
+  same place. Media declare `medium_kind` and `location` in their marker.
+  Shortfalls now name the constraint — *"wants 3 distinct medium_kind, would
+  have 1"* — because "buy another stick" and "burn a disc" are different fixes.
+  `copies: N` on its own is unchanged.
+- `target add` gained `-accepts` and `-where`, so a medium's policy can be set
+  when you arm it rather than only by hand-editing its marker.
 - `make install` — the suite's first one. Installs to `~/.local/bin` (override
   `PREFIX`/`DESTDIR`), refuses a `-dirty` tree unless `FORCE=1`, and **stages a
   copy of the binary into the pantry** so the shelf holds its own reader: a
