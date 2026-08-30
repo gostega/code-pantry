@@ -14,6 +14,15 @@ Everything below is what v0.1.0 will contain. `v0.1.0-rc1` (2026-08-25) was cut
 from part of it; it is a tag, not a release.
 
 ### Added
+- **An interactive terminal view.** Running `code-pantry` with no arguments
+  opens it: four panes — Shelf, Media, Review, Plan — over the one ledger. It
+  can start real work (`s` scan, `y` sync, `R` replicate, `e` export) and shows
+  a plan before anything acts on it. With no terminal it prints a summary
+  instead, so a run from a systemd timer completes rather than hanging.
+- The review loop: `a` adopt shows the YAML to paste and never writes
+  `inventory.yaml`, `i` ignore asks why and won't take an empty answer, `z`
+  snoozes for 30 days. Snoozed is a separate state from ignored — one is "not
+  now", the other is a decision with a reason attached.
 - The static index says which build of code-pantry wrote it, next to the date it
   was generated. It is read off a drive with no binary and no other machine to
   ask, so the page is the only place that answer can live.

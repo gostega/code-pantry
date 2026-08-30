@@ -1,0 +1,374 @@
+package tui
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/gostega/code-pantry/internal/app"
+)
+
+const inv = `assets:
+  - name: proxmox-iso
+    kind: iso
+    driver: raw
+    storage_class: critical_assets
+    recoverability: not_recoverable_offline
+    source:
+      url: https://example.invalid/proxmox.iso
+`
+
+func testPantry(t *testing.T) (*app.Pantry, string) {
+	t.Helper()
+	base := t.TempDir()
+	path := filepath.Join(base, "inv.yaml")
+	if err := os.WriteFile(path, []byte(inv), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := app.Open(app.Options{
+		Base:          base,
+		InventoryPath: path,
+		ConfigPath:    filepath.Join(t.TempDir(), "settings.yaml"),
+		CreateDirs:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	if _, err := p.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	return p, base
+}
+
+// loaded drives the model to the state it reaches after its initial load, the
+// way the runtime would.
+func loaded(t *testing.T, p *app.Pantry) Model {
+	t.Helper()
+	m := New(p, "v0-test")
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = next.(Model)
+	msg := m.reload()()
+	next, _ = m.Update(msg)
+	m = next.(Model)
+	if m.lastErr != nil {
+		t.Fatalf("initial load failed: %v", m.lastErr)
+	}
+	return m
+}
+
+func press(t *testing.T, m Model, keys ...string) Model {
+	t.Helper()
+	for _, k := range keys {
+		var msg tea.KeyMsg
+		switch k {
+		case "enter":
+			msg = tea.KeyMsg{Type: tea.KeyEnter}
+		case "esc":
+			msg = tea.KeyMsg{Type: tea.KeyEsc}
+		case "backspace":
+			msg = tea.KeyMsg{Type: tea.KeyBackspace}
+		case "space":
+			msg = tea.KeyMsg{Type: tea.KeySpace}
+		case "down":
+			msg = tea.KeyMsg{Type: tea.KeyDown}
+		default:
+			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+		}
+		next, cmd := m.Update(msg)
+		m = next.(Model)
+		// Run whatever the keypress started, synchronously, and feed the
+		// result back — which is what the runtime does, just not on this
+		// goroutine.
+		if cmd != nil {
+			if out := cmd(); out != nil {
+				next, _ = m.Update(out)
+				m = next.(Model)
+			}
+		}
+	}
+	return m
+}
+
+// AC #5. The maintainer asked for this explicitly: "I also would like to execute certain
+// things from the TUI." Every action here must actually start real work.
+func TestTheTUICanStartRealWork(t *testing.T) {
+	p, _ := testPantry(t)
+	m := loaded(t, p)
+
+	for _, tc := range []struct{ key, action string }{
+		{"s", "scan"},
+		{"R", "replicate"},
+		{"e", "export"},
+	} {
+		got := press(t, m, tc.key)
+		if got.lastErr != nil {
+			t.Errorf("%s (%s) failed: %v", tc.key, tc.action, got.lastErr)
+			continue
+		}
+		if !strings.HasPrefix(got.lastMsg, tc.action+":") {
+			t.Errorf("%s should have run %s, got last message %q", tc.key, tc.action, got.lastMsg)
+		}
+		if got.busy != "" {
+			t.Errorf("%s left the model busy after completing: %q", tc.key, got.busy)
+		}
+	}
+
+	// export in particular must have produced the survival surface.
+	if _, err := os.Stat(p.IndexHTML()); err != nil {
+		t.Errorf("export from the TUI did not write the static index: %v", err)
+	}
+}
+
+// AC #6, and the reason ADR-0010 exists. Nothing an action starts may read
+// stdin, so a run cannot depend on someone being in front of it.
+func TestNoActionReadsStdin(t *testing.T) {
+	p, _ := testPantry(t)
+	m := loaded(t, p)
+
+	// Take stdin away entirely. Anything that tried to read it would fail or
+	// block; the actions must neither.
+	old := os.Stdin
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Close() // an immediately-EOF stdin: a read returns, a blocker would spin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = old; r.Close() })
+
+	done := make(chan Model, 1)
+	go func() { done <- press(t, m, "s", "R", "e") }()
+
+	select {
+	case got := <-done:
+		if got.lastErr != nil {
+			t.Errorf("actions must complete with no stdin: %v", got.lastErr)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("an action blocked with stdin closed — this is the failure ADR-0010 forbids")
+	}
+}
+
+// AC #2. Detection, not a flag: forgetting a flag must never hang a job.
+func TestNonInteractiveFallbackPrintsInsteadOfDrawing(t *testing.T) {
+	p, _ := testPantry(t)
+
+	if Run(p, "v0-test") != ErrNotInteractive {
+		t.Fatal("Run must refuse to draw when there is no terminal, so the caller can fall back")
+	}
+	var b bytes.Buffer
+	if err := Summary(&b, p, "v0-test"); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{"code-pantry", "items", "unreviewed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the printed form should carry %q:\n%s", want, out)
+		}
+	}
+}
+
+// AC #3, at the level that actually matters: the real binary, run the way a
+// systemd timer runs it, exits rather than waiting for a keypress.
+func TestBareInvocationUnderATimerExits(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "code-pantry")
+	build := exec.Command("go", "build", "-o", bin, "../../cmd/code-pantry")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	base, cfg := t.TempDir(), filepath.Join(t.TempDir(), "settings.yaml")
+
+	cmd := exec.Command(bin, "-config", cfg, "-base", base)
+	cmd.Stdin = nil // exactly what a timer gives it
+	cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+
+	done := make(chan error, 1)
+	var buf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &buf, &buf
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { done <- cmd.Wait() }()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("bare invocation failed under a timer: %v\n%s", err, buf.String())
+		}
+		if !strings.Contains(buf.String(), "code-pantry") {
+			t.Errorf("expected the printed summary, got:\n%s", buf.String())
+		}
+	case <-time.After(30 * time.Second):
+		cmd.Process.Kill()
+		t.Fatal("bare invocation HUNG with no terminal — the exact failure ADR-0010 forbids")
+	}
+}
+
+// AC #7. The TUI is a front end to the commands. If it grew its own copy of the
+// place or mirror rules it would be a second thing to keep correct, and the one
+// that got fixed second.
+func TestTheTUIHoldsNoLogicOfItsOwn(t *testing.T) {
+	out, _ := exec.Command("grep", "-rn", "-e", "os.Remove", "-e", "os.RemoveAll",
+		"-e", "io.Copy", "-e", "os.Create", "-e", "filepath.Walk", ".").Output()
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "" || strings.Contains(line, "_test.go") {
+			continue
+		}
+		t.Errorf("the TUI must not move or delete files itself — call internal/app: %s", line)
+	}
+}
+
+// ADR-0003 and AGENTS.md principle 1, from the surface most likely to break it:
+// adopting shows you YAML to paste. It does not write the curated inventory.
+func TestAdoptShowsAFragmentAndWritesNothing(t *testing.T) {
+	p, base := testPantry(t)
+
+	// A discovery to review.
+	dir := filepath.Join(base, "critical-assets", "mystery")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "blob.bin"), make([]byte, 1<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Scan(); err != nil {
+		t.Fatal(err)
+	}
+
+	invPath := filepath.Join(base, "inv.yaml")
+	before, err := os.ReadFile(invPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := loaded(t, p)
+	if len(m.pending) == 0 {
+		t.Fatal("expected an unreviewed discovery")
+	}
+	m = press(t, m, "3") // Review
+	m = press(t, m, "a") // Adopt
+	if m.adopting == "" {
+		t.Fatal("adopt should show a fragment")
+	}
+	for _, want := range []string{"cid:", "recoverability:", "storage_class:"} {
+		if !strings.Contains(m.adopting, want) {
+			t.Errorf("the fragment should carry %q:\n%s", want, m.adopting)
+		}
+	}
+	if !strings.Contains(m.View(), "does not write") {
+		t.Error("the adopt view should say the tool does not write inventory.yaml")
+	}
+
+	after, err := os.ReadFile(invPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("inventory.yaml must be byte-identical after adopting (ADR-0003)")
+	}
+}
+
+// An ignore with no reason is indistinguishable from an oversight the moment
+// you have forgotten writing it.
+func TestIgnoreRefusesWithoutAReason(t *testing.T) {
+	p, base := testPantry(t)
+	dir := filepath.Join(base, "assets", "junk")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "x.bin"), make([]byte, 1<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Scan(); err != nil {
+		t.Fatal(err)
+	}
+
+	m := loaded(t, p)
+	m = press(t, m, "3", "i")
+	if !m.ignoring {
+		t.Fatal("i should open the reason prompt")
+	}
+	m = press(t, m, "enter") // empty
+	if m.lastErr == nil {
+		t.Error("an empty reason must be refused")
+	}
+	if !m.ignoring {
+		t.Error("the prompt should stay open until a reason is given")
+	}
+
+	before := len(m.pending)
+	m = press(t, m, "b", "u", "i", "l", "d", "space", "j", "u", "n", "k", "enter")
+	if m.ignoring {
+		t.Fatal("a reason should have been accepted")
+	}
+	if m.lastErr != nil {
+		t.Fatalf("ignore failed: %v", m.lastErr)
+	}
+	if len(m.pending) >= before {
+		t.Error("an ignored item should leave the pending list")
+	}
+}
+
+// Snooze is "not now", not a permanent claim. Collapsing it into ignore would
+// mean the only way to clear today's noise is to assert something about a thing
+// you have not looked at.
+func TestSnoozeSuppressesWithoutIgnoring(t *testing.T) {
+	p, base := testPantry(t)
+	dir := filepath.Join(base, "assets", "later")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "x.bin"), make([]byte, 1<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Scan(); err != nil {
+		t.Fatal(err)
+	}
+
+	m := loaded(t, p)
+	m = press(t, m, "3", "z")
+	if m.lastErr != nil {
+		t.Fatalf("snooze failed: %v", m.lastErr)
+	}
+	if len(m.pending) != 0 {
+		t.Error("a snoozed item should drop out of the pending list")
+	}
+	counts, err := p.ReviewCounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.Snoozed != 1 {
+		t.Errorf("expected 1 snoozed, got %+v", counts)
+	}
+	if counts.Ignored != 0 {
+		t.Error("a snooze must not mark the item ignored")
+	}
+}
+
+// The views must render without panicking at any size, including absurd ones —
+// a TUI that crashes on a narrow terminal is a TUI that crashes on a phone
+// SSH session, which is exactly where this might get read.
+func TestEveryViewRenders(t *testing.T) {
+	p, _ := testPantry(t)
+	m := loaded(t, p)
+	for _, size := range []tea.WindowSizeMsg{{Width: 120, Height: 40}, {Width: 40, Height: 10}, {Width: 1, Height: 1}} {
+		next, _ := m.Update(size)
+		mm := next.(Model)
+		for _, v := range []string{"1", "2", "3", "4"} {
+			got := press(t, mm, v)
+			if got.View() == "" {
+				t.Errorf("view %s rendered empty at %dx%d", v, size.Width, size.Height)
+			}
+		}
+	}
+}

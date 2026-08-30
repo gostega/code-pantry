@@ -101,6 +101,20 @@ CREATE TABLE IF NOT EXISTS targets (
   last_seen  TEXT NOT NULL
 );
 
+-- review holds what a human decided about a discovery, separately from the
+-- item row itself. Separate because these are DECISIONS about an item, not
+-- facts about it: a snooze has an expiry, an ignore has a reason, and neither
+-- belongs in a table whose job is "what is actually on the disk".
+--
+-- ADR-0003 is untouched by this. Recording that you ignored something is not
+-- writing inventory.yaml; adopting is still a fragment you paste.
+CREATE TABLE IF NOT EXISTS review (
+  cid            TEXT PRIMARY KEY,
+  snoozed_until  TEXT NOT NULL DEFAULT '',
+  reason         TEXT NOT NULL DEFAULT '',
+  decided_at     TEXT NOT NULL
+);
+
 -- generation increments on every mutating command. The text mirror records the
 -- generation it was written from, so status can tell you it is stale rather
 -- than quietly trusting it (ADR-0002).
@@ -214,6 +228,81 @@ FROM presence WHERE cid = ? AND target_id = ?`, cid, targetID).
 	}
 	p.LastSeen, _ = time.Parse(stamp, seen)
 	return p, true
+}
+
+// Review is what a human decided about a discovery.
+type Review struct {
+	CID          string
+	SnoozedUntil time.Time
+	Reason       string
+	DecidedAt    time.Time
+}
+
+// Snoozed reports whether this decision is still suppressing the item.
+func (r Review) Snoozed(now time.Time) bool {
+	return !r.SnoozedUntil.IsZero() && now.Before(r.SnoozedUntil)
+}
+
+// Snooze suppresses an item until a date without marking it ignored.
+//
+// The distinction matters: `ignored` is a decision with a reason attached and
+// it is permanent until reversed, whereas a snooze is "not now". Collapsing
+// them would mean the only way to clear today's noise is to make a permanent
+// claim about something you have not looked at yet.
+func (s *Store) Snooze(cid string, until time.Time, reason string) error {
+	_, err := s.db.Exec(`
+INSERT INTO review (cid, snoozed_until, reason, decided_at) VALUES (?,?,?,?)
+ON CONFLICT(cid) DO UPDATE SET
+  snoozed_until=excluded.snoozed_until, reason=excluded.reason, decided_at=excluded.decided_at`,
+		cid, until.UTC().Format(stamp), reason, time.Now().UTC().Format(stamp))
+	return err
+}
+
+// SetClassification records a review verdict against an item.
+//
+// It writes to the LEDGER, which is fact about what has been decided — never to
+// inventory.yaml, which is the maintainer's decision record and which this program has
+// no marshaller for (ADR-0003, AGENTS.md principle 1).
+func (s *Store) SetClassification(cid string, c model.Classification, reason string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE items SET classification=? WHERE cid=?`, string(c), cid); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+INSERT INTO review (cid, snoozed_until, reason, decided_at) VALUES (?,'',?,?)
+ON CONFLICT(cid) DO UPDATE SET reason=excluded.reason, decided_at=excluded.decided_at,
+  snoozed_until=''`,
+		cid, reason, time.Now().UTC().Format(stamp)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Reviews returns every recorded review decision, keyed by cid.
+func (s *Store) Reviews() (map[string]Review, error) {
+	rows, err := s.db.Query(`SELECT cid, snoozed_until, reason, decided_at FROM review`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]Review{}
+	for rows.Next() {
+		var r Review
+		var until, at string
+		if err := rows.Scan(&r.CID, &until, &r.Reason, &at); err != nil {
+			return nil, err
+		}
+		if until != "" {
+			r.SnoozedUntil, _ = time.Parse(stamp, until)
+		}
+		r.DecidedAt, _ = time.Parse(stamp, at)
+		out[r.CID] = r
+	}
+	return out, rows.Err()
 }
 
 // ForgetPresence removes one item's presence on one target.

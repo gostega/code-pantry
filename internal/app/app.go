@@ -758,6 +758,28 @@ func (p *Pantry) Rows() ([]ledger.Row, ledger.Summary, error) {
 	return rows, ledger.Summarise(rows), nil
 }
 
+// Export writes the self-contained static index.
+//
+// It lives here rather than in the command so that the TUI and the CLI run the
+// same code (ADR-0010: the TUI is a front end to the commands, never a second
+// code path). Two implementations of "write the survival surface" is one too
+// many, and the second one would be the one nobody noticed had broken.
+func (p *Pantry) Export() error {
+	if _, err := p.Reconcile(); err != nil {
+		return err
+	}
+	rows, sum, err := p.Rows()
+	if err != nil {
+		return err
+	}
+	f, err := os.Create(p.IndexHTML())
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return render.HTML(f, rows, sum, p.Store.Generation())
+}
+
 // Flush bumps the generation and regenerates the derived surfaces. Called after
 // every mutating command so the text mirror and the static index never lag the
 // database (ADR-0002).

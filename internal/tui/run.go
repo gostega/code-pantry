@@ -1,0 +1,88 @@
+package tui
+
+import (
+	"fmt"
+	"io"
+	"os"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/gostega/code-pantry/internal/app"
+)
+
+// Interactive reports whether both ends of the terminal are real.
+//
+// BOTH ends, deliberately. `code-pantry | less` has a terminal on stdin and a
+// pipe on stdout, and starting a full-screen UI into a pipe produces garbage
+// rather than an error. Under a systemd timer neither is a terminal, which is
+// the case this exists to get right: ADR-0010 says a run under a timer must
+// complete, and the way that guarantee is kept is by never entering the loop
+// at all rather than by hoping nothing asks for input once inside it.
+func Interactive() bool { return isTTY(os.Stdin) && isTTY(os.Stdout) }
+
+func isTTY(f *os.File) bool {
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return fi.Mode()&os.ModeCharDevice != 0
+}
+
+// Run starts the TUI. It returns immediately with ErrNotInteractive if there is
+// no terminal, so the caller can fall back rather than block.
+func Run(p *app.Pantry, version string) error {
+	if !Interactive() {
+		return ErrNotInteractive
+	}
+	_, err := tea.NewProgram(New(p, version), tea.WithAltScreen()).Run()
+	return err
+}
+
+// ErrNotInteractive means there is no terminal to draw on. It is a normal
+// answer, not a failure: the caller prints the non-interactive equivalent.
+var ErrNotInteractive = errNotInteractive{}
+
+type errNotInteractive struct{}
+
+func (errNotInteractive) Error() string { return "no terminal: nothing to draw on" }
+
+// Summary is what a bare invocation prints when there is no terminal.
+//
+// The non-interactive equivalent is chosen automatically, never by a flag: the
+// punishment for forgetting a flag is a job that hangs forever, and a survival
+// tool that hangs in cron is worse than one that was never installed.
+func Summary(w io.Writer, p *app.Pantry, version string) error {
+	rows, sum, err := p.Rows()
+	if err != nil {
+		return err
+	}
+	counts, err := p.ReviewCounts()
+	if err != nil {
+		return err
+	}
+	targets, err := p.Targets()
+	if err != nil {
+		return err
+	}
+	online := 0
+	for _, t := range targets {
+		if t.Online {
+			online++
+		}
+	}
+
+	fmt.Fprintf(w, "code-pantry %s\n\n", version)
+	fmt.Fprintf(w, "  %d items, %s tracked\n", sum.TotalItems, bytesOf(sum.TotalBytes))
+	fmt.Fprintf(w, "  %d medium/media, %d attached\n", len(targets), online)
+	fmt.Fprintf(w, "  %d unreviewed (%s), %d snoozed, %d ignored\n",
+		counts.Pending, bytesOf(counts.PendingBytes), counts.Snoozed, counts.Ignored)
+	if sum.UnknownRecoverability.Count > 0 {
+		fmt.Fprintf(w, "  %s of unknown recoverability — decide these before you need to\n",
+			bytesOf(sum.UnknownRecoverability.Bytes))
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "  No terminal here, so this is the printed form. On a terminal, bare")
+	fmt.Fprintln(w, "  `code-pantry` opens the interactive view. `code-pantry help` lists commands.")
+	_ = rows
+	return nil
+}

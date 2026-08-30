@@ -14,6 +14,7 @@ import (
 	"github.com/gostega/code-pantry/internal/app"
 	"github.com/gostega/code-pantry/internal/render"
 	"github.com/gostega/code-pantry/internal/target"
+	"github.com/gostega/code-pantry/internal/tui"
 )
 
 // version is stamped at build time from `git describe --tags` via ldflags.
@@ -27,9 +28,11 @@ const usage = `code-pantry — an offline readiness inventory
   never make again?
 
 Usage:
+  code-pantry                    open the interactive view
   code-pantry [flags] <command>
 
 Commands:
+  (none)       open the interactive view — the four panes below, live
   init         create the pantry root and its directories
   status       what is on the shelf, and what needs deciding
   scan         walk the pantry and find unknown commitments of disk space
@@ -124,7 +127,7 @@ func run() error {
 	render.SetVersion(version)
 
 	cmd := arg(0)
-	if cmd == "" || cmd == "help" {
+	if cmd == "help" {
 		flag.Usage()
 		return nil
 	}
@@ -148,9 +151,12 @@ func run() error {
 	//
 	// scan belongs here: it records discoveries in the ledger, and a scan whose
 	// findings evaporate is worse than no scan at all.
+	// Bare invocation opens the interactive view (AIID02, approved 2026-08-30).
+	// It is treated as a writing command because the actions it can start —
+	// scan, sync, replicate, export — all write.
 	writes := map[string]bool{
 		"init": true, "sync": true, "scan": true, "export": true,
-		"target": true, "place": true, "replicate": true,
+		"target": true, "place": true, "replicate": true, "": true,
 	}[cmd]
 
 	p, err := app.Open(app.Options{
@@ -171,6 +177,17 @@ func run() error {
 	defer stop()
 
 	switch cmd {
+	case "":
+		// The TUI, or its printed equivalent when there is no terminal to draw
+		// on. Chosen by detection rather than by a flag: forgetting a flag
+		// must never be able to hang a job (ADR-0010).
+		if err := tui.Run(p, version); err != nil {
+			if err != tui.ErrNotInteractive {
+				return err
+			}
+			return tui.Summary(os.Stdout, p, version)
+		}
+		return p.Flush()
 	case "init":
 		return cmdInit(p)
 	case "status":
@@ -416,19 +433,7 @@ func cmdDiscovered(p *app.Pantry) error {
 }
 
 func cmdExport(p *app.Pantry) error {
-	if _, err := p.Reconcile(); err != nil {
-		return err
-	}
-	rows, sum, err := p.Rows()
-	if err != nil {
-		return err
-	}
-	f, err := os.Create(p.IndexHTML())
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if err := render.HTML(f, rows, sum, p.Store.Generation()); err != nil {
+	if err := p.Export(); err != nil {
 		return err
 	}
 	fmt.Println("wrote", p.IndexHTML())
