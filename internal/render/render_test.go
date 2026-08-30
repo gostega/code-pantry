@@ -148,6 +148,26 @@ func TestHTMLIsSelfContained(t *testing.T) {
 	}
 }
 
+func TestHTMLNamesTheBuildThatWroteIt(t *testing.T) {
+	// house conventions §1. The static index is read off a drive with nothing
+	// else plugged in, so the page itself is the only place the build can be
+	// named — there is no chrome, no terminal and no binary to ask.
+	SetVersion("v0.2.0-rc1")
+	t.Cleanup(func() { Version = "dev" })
+
+	rows := []ledger.Row{
+		row("proxmox.iso", model.NotRecoverable, 1_500_000_000,
+			ledger.Presence{TargetID: "local", TargetOnline: true}),
+	}
+	var b bytes.Buffer
+	if err := HTML(&b, rows, ledger.Summarise(rows), 3); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "code-pantry v0.2.0-rc1") {
+		t.Error("the static index does not say which build wrote it")
+	}
+}
+
 func TestHTMLEscapesItemNames(t *testing.T) {
 	// Item names can come from filenames on removable media, which is untrusted
 	// input (ADR-0004).

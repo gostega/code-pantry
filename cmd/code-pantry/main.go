@@ -117,9 +117,11 @@ func run() error {
 		return ""
 	}
 
-	// Markers record the build that wrote them (house conventions §1: the
-	// version is stamped, never a literal). Set before anything can write one.
+	// Markers and the static index record the build that wrote them (Suite
+	// Conventions §1: the version is stamped, never a literal). Set before
+	// anything can write one.
 	target.SetVersion(version)
+	render.SetVersion(version)
 
 	cmd := arg(0)
 	if cmd == "" || cmd == "help" {

@@ -11,6 +11,19 @@ import (
 	"github.com/gostega/code-pantry/internal/model"
 )
 
+// Version is the code-pantry version stamped into the pages this build writes,
+// so a page found on a drive can say what made it. Set from main at startup;
+// "dev" for a build outside the release path (house conventions §1 — never a
+// literal in source).
+var Version = "dev"
+
+// SetVersion records the running build's version for pages rendered from here.
+func SetVersion(v string) {
+	if v != "" {
+		Version = v
+	}
+}
+
 // HTML writes the static index.
 //
 // This is the SURVIVAL surface (spec.md §9). It has the hardest constraint in
@@ -18,6 +31,10 @@ import (
 // machine with no code-pantry binary, no server, and no internet. So everything
 // is inlined — no external stylesheet, no font, no script, no image. If you are
 // tempted to add a CDN link here, the file has stopped doing its job.
+//
+// The page names the build that wrote it for the same reason the marker does: it
+// is read off a drive with nothing else plugged in, and "which build produced
+// this?" then has no other way to be answered.
 func HTML(w io.Writer, rows []ledger.Row, sum ledger.Summary, generation int) error {
 	sorted := append([]ledger.Row(nil), rows...)
 	sort.SliceStable(sorted, func(i, j int) bool {
@@ -34,6 +51,7 @@ func HTML(w io.Writer, rows []ledger.Row, sum ledger.Summary, generation int) er
 	}
 	type view struct {
 		Generated  string
+		Version    string
 		Generation int
 		Items      int
 		Total      string
@@ -51,6 +69,7 @@ func HTML(w io.Writer, rows []ledger.Row, sum ledger.Summary, generation int) er
 
 	v := view{
 		Generated:  time.Now().Format("2006-01-02 15:04"),
+		Version:    Version,
 		Generation: generation,
 		Items:      sum.TotalItems,
 		Total:      Bytes(sum.TotalBytes),
@@ -159,7 +178,7 @@ var indexTmpl = template.Must(template.New("index").Funcs(template.FuncMap{
 </style>
 <div class="wrap">
   <h1>code-pantry</h1>
-  <div class="sub">{{.Items}} items · {{.Total}} tracked · generated {{.Generated}} · ledger generation {{.Generation}}</div>
+  <div class="sub">{{.Items}} items · {{.Total}} tracked · generated {{.Generated}} by code-pantry {{.Version}} · ledger generation {{.Generation}}</div>
 
   <div class="cards">
     <div class="card investigate">
