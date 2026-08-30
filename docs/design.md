@@ -133,6 +133,44 @@ the ledger beside the content so that whoever is *holding the disk* can read wha
 is on it with no binary and no other machine; a relocated ledger makes the disk
 mute, and mute on the day of an outage is the failure the tool exists to avoid.
 
+## Installing, and why the pantry holds its own reader
+
+`make install` puts the stamped binary in `~/.local/bin` (override with `PREFIX`
+or `DESTDIR`) and then **stages a second copy into the pantry** under
+`critical-assets/code-pantry/`.
+
+The staging is the interesting half, and the argument for it is the maintainer's rather
+than ours. The weak version is "the binary died with the machine". The strong
+one, which is the recorded reason:
+
+> part of a full bootstrap (e.g. from a bootstrap drive, after full loss of all
+> other devices) would naturally include wanting to keep a register of critical
+> items and propagate again
+
+A bootstrap drive should carry the register *and the means to spread it again*.
+That is why the staged copy is `critical-assets` and `not_recoverable_offline`:
+a static Go binary is not something an offline machine with no toolchain can
+make again.
+
+Staging copies bytes and **prints a YAML fragment to paste**. It does not touch
+`inventory.yaml` — ADR-0003 holds here as everywhere, and the surface that
+stages the tool's own binary is the one most tempted to make an exception.
+
+Three properties the convention keeps, since seven other repos will copy it:
+
+- **No sudo by default.** `~/.local/bin`, not `/usr/local/bin`.
+- **A `-dirty` tree is refused** unless `FORCE=1`. The version is stamped from
+  `git describe` so an installed binary can say what it is; one that names a
+  build nobody can get back to is worse than no stamp at all.
+- **`install-timer` is a separate target.** Installing a tool must never quietly
+  enrol the machine in a nightly job, and it writes the units without starting
+  them — enrolling is a second, explicit act. `spec.md` §12 keeps scheduling with
+  the OS for the same reason ADR-0009 keeps attach detection there.
+
+`make uninstall` removes only what `install` placed. The staged copy stays: it is
+pantry content, and the one code path in this program that removes pantry content
+is an armed hard mirror.
+
 ## Deliberate deviations from house conventions
 
 *Per "deviating is fine; deviating silently is not".*

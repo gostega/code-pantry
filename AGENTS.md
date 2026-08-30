@@ -84,9 +84,19 @@ tool lie on the day it matters.
 
 ```
 make build test run release
+make install            # -> ~/.local/bin, and stages a copy into the pantry
+make install-timer      # SEPARATE on purpose: installing must not enrol you
+make uninstall          # takes back only what install placed
 make dev-publish        # port 8438; board twin 6438
 make changelog
 ```
+
+`make install` is the suite's **first** install target — no other repo under
+`~/git/user-github` had one — so this block is the convention the others copy.
+Approved by the maintainer on 2026-08-30. `PREFIX` and `DESTDIR` are honoured; a `-dirty`
+tree is refused unless `FORCE=1`, because a stamped version nobody can get back
+to is worse than no stamp. See `internal/install` for the tests that hold it to
+that.
 
 ## Current state
 

@@ -14,6 +14,13 @@ Everything below is what v0.1.0 will contain. `v0.1.0-rc1` (2026-08-25) was cut
 from part of it; it is a tag, not a release.
 
 ### Added
+- `make install` — the suite's first one. Installs to `~/.local/bin` (override
+  `PREFIX`/`DESTDIR`), refuses a `-dirty` tree unless `FORCE=1`, and **stages a
+  copy of the binary into the pantry** so the shelf holds its own reader: a
+  bootstrap drive should carry the register and the means to spread it again.
+  `make uninstall` takes back only what it placed. `make install-timer` is a
+  separate target and starts nothing — installing a tool must never quietly
+  enrol the machine in a nightly job.
 - **An interactive terminal view.** Running `code-pantry` with no arguments
   opens it: four panes — Shelf, Media, Review, Plan — over the one ledger. It
   can start real work (`s` scan, `y` sync, `R` replicate, `e` export) and shows

@@ -5,7 +5,24 @@ VERSION    := $(shell git describe --tags --always --dirty 2>/dev/null || echo d
 LDFLAGS    := -s -w -X main.version=$(VERSION)
 GOFLAGS    := CGO_ENABLED=0
 
-.PHONY: build test run release fmt vet clean check-cgo dev-publish dev-publish-stop backlog-publish backlog-publish-stop changelog check-port
+# Installation. code-pantry is writing the suite's first `make install`, so this
+# block is the convention the other seven repos copy — approved by the maintainer on
+# 2026-08-30 ("sounds ok, go with this for now").
+#
+# ~/.local/bin by default so nothing here ever needs sudo. DESTDIR is honoured
+# for packaging. Override either on the command line: make install PREFIX=/usr/local
+PREFIX  ?= $(HOME)/.local
+BINDIR  ?= $(PREFIX)/bin
+DESTDIR ?=
+
+# Where `install` stages a copy of the binary for the pantry to hold. The tool
+# exists to tell you what you have after a disaster, and it is no use if the
+# only copy of it lived on the machine that died.
+PANTRY  ?= /mnt/data/code-pantry
+
+.PHONY: build test run release fmt vet clean check-cgo dev-publish dev-publish-stop \
+        backlog-publish backlog-publish-stop changelog check-port \
+        install uninstall install-timer uninstall-timer stage check-stamp
 
 build:
 	$(GOFLAGS) go build -ldflags "$(LDFLAGS)" -o bin/$(APP) ./cmd/$(APP)
@@ -34,6 +51,57 @@ release: check-cgo test
 	CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/$(APP)-linux-amd64 ./cmd/$(APP)
 	CGO_ENABLED=0 GOOS=linux  GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o dist/$(APP)-linux-arm64 ./cmd/$(APP)
 	@echo "built $(VERSION)"
+
+# ── installation ────────────────────────────────────────────────────────────
+#
+# The version is stamped from `git describe` (house conventions §1), so an
+# installed binary can always say what it is. A -dirty tree would produce one
+# that claims a version it is not, and the whole point of the stamp is being
+# able to trust it when something is wrong. FORCE=1 is the deliberate override.
+check-stamp:
+	@case "$(VERSION)" in \
+	  *-dirty) \
+	    if [ "$(FORCE)" = "1" ]; then \
+	      echo "warning: installing $(VERSION) — uncommitted changes, FORCE=1 given"; \
+	    else \
+	      echo "refusing to install $(VERSION): the tree has uncommitted changes,"; \
+	      echo "so the stamped version would name a build nobody can get back to."; \
+	      echo "Commit them, or run: make install FORCE=1"; \
+	      exit 1; \
+	    fi;; \
+	  *) echo "version $(VERSION)";; \
+	esac
+
+install: check-stamp check-cgo build
+	install -d $(DESTDIR)$(BINDIR)
+	install -m 755 bin/$(APP) $(DESTDIR)$(BINDIR)/$(APP)
+	@echo "installed $(VERSION) -> $(DESTDIR)$(BINDIR)/$(APP)"
+	@case ":$$PATH:" in *":$(BINDIR):"*) ;; \
+	  *) echo "note: $(BINDIR) is not on your PATH";; esac
+	@$(MAKE) --no-print-directory stage
+
+# stage puts a copy of the stamped binary in the pantry, so the shelf holds its
+# own reader. Non-fatal by design: no pantry yet is a normal state, and failing
+# an install over it would be the tail wagging the dog.
+stage:
+	@bash scripts/stage-binary.sh "$(PANTRY)" "bin/$(APP)" "$(VERSION)" || true
+
+# uninstall removes ONLY what install placed. The staged copy in the pantry is
+# deliberately left: it is pantry content, and the one command in this program
+# that removes pantry content is an armed hard mirror (AGENTS.md principle 4).
+uninstall:
+	rm -f $(DESTDIR)$(BINDIR)/$(APP)
+	@echo "removed $(DESTDIR)$(BINDIR)/$(APP)"
+	@echo "the staged copy under $(PANTRY) is left alone — it is pantry content"
+
+# A SEPARATE target, and that separation is the point: installing the tool must
+# never quietly enrol the machine in a nightly sync. spec.md §12 keeps
+# scheduling with the OS, so this writes a systemd USER timer and nothing else.
+install-timer:
+	@bash scripts/install-timer.sh install "$(DESTDIR)$(BINDIR)/$(APP)"
+
+uninstall-timer:
+	@bash scripts/install-timer.sh uninstall
 
 clean:
 	rm -rf bin dist
