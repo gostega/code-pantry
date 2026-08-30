@@ -4,39 +4,19 @@ Keep a Changelog shape. Newest first, one section per **promoted** release.
 Every entry carries an `Upgrade:` line — a missing one means the entry is not
 finished, not that there is no migration.
 
-## v0.1.0-rc1 — 2026-08-25
-
-First release candidate. M1 runs end to end.
-
-### Added
-- `init` creates an identifiable pantry root with a `README.txt` that explains
-  the shelf in plain prose to someone holding the disk with no binary.
-- `sync` keeps bare git mirrors up to date. It never deletes a mirror because a
-  remote vanished — at that point the mirror may be the only copy in existence.
-- `scan` finds files nothing claims and records them as unreviewed, so the
-  headline "unknown recoverability" figure reflects reality rather than only
-  what the tool downloaded.
-- `status` leads with the size of unclassified space, not the size of the
-  archive, and orders items by what you would lose.
-- `export` writes a self-contained static index — no server, no network, no
-  code-pantry binary needed to read it.
-- `list`, `discovered` and `drift`.
-- Product spec, design notes and eight ADRs.
-
-### Notes
-- The curated `inventory.yaml` uses superseded field names in 17 places and pins
-  roots that do not exist on this machine. Everything is read correctly and
-  translated; the tool does not rewrite that file. `code-pantry drift` lists them.
-- Drivers other than `git` and `raw` are legal schema values with no
-  implementation. Naming one reports "not implemented in this build".
-
-Upgrade: nothing to do — this is the first release. Running `init` against an
-existing directory is non-destructive and will not overwrite a `README.txt` you
-have edited.
+A release candidate never gets its own section. Work accumulates in
+`## Unreleased` and that section is *renamed* when the release is promoted, so
+the reader of a promotion sees one entry per version rather than one per tag.
 
 ## Unreleased
 
+Everything below is what v0.1.0 will contain. `v0.1.0-rc1` (2026-08-25) was cut
+from part of it; it is a tag, not a release.
+
 ### Added
+- The static index says which build of code-pantry wrote it, next to the date it
+  was generated. It is read off a drive with no binary and no other machine to
+  ask, so the page is the only place that answer can live.
 - A marker now records `schema_version`, the code-pantry version that wrote it,
   the date the medium became a target and the date the file was last rewritten.
   A drive in a drawer always raises the same question — how old is this and what
@@ -96,6 +76,19 @@ have edited.
 - Items may declare `checksum: sha256:<hex>`. It is verified after download, and
   a mismatch fails that item without failing the run. A checksum the tool cannot
   parse is an error, never a silently skipped check.
+- `init` creates an identifiable pantry root with a `README.txt` that explains
+  the shelf in plain prose to someone holding the disk with no binary.
+- `sync` keeps bare git mirrors up to date. It never deletes a mirror because a
+  remote vanished — at that point the mirror may be the only copy in existence.
+- `scan` finds files nothing claims and records them as unreviewed, so the
+  headline "unknown recoverability" figure reflects reality rather than only
+  what the tool downloaded.
+- `status` leads with the size of unclassified space, not the size of the
+  archive, and orders items by what you would lose.
+- `export` writes a self-contained static index — no server, no network, no
+  code-pantry binary needed to read it.
+- `list`, `discovered` and `drift`.
+- Product spec, design notes and eleven ADRs.
 
 ### Fixed
 - Renaming, regrouping or reclassifying an item no longer orphans its bytes. It
@@ -124,8 +117,25 @@ have edited.
   that ignores the range restarts cleanly rather than appending a second copy.
 - Nothing new deletes: a file already present that fails its declared checksum is
   reported loudly and left exactly where it is.
+- The curated `inventory.yaml` uses superseded field names in 17 places and pins
+  roots that do not exist on this machine. Everything is read correctly and
+  translated; the tool does not rewrite that file. `code-pantry drift` lists them.
+- Drivers other than `git` and `raw` are legal schema values with no
+  implementation. Naming one reports "not implemented in this build".
 
-Upgrade: nothing to do. The first `sync` after this change will download the raw
-items your inventory already names — check `pressure-plan`'s absence and your
-free space before running it against a large inventory, since nothing has been
-fetching them until now.
+Upgrade: config change — settings now resolve through one fixed order (`-config`,
+`$CODE_PANTRY_CONFIG`, `$XDG_CONFIG_HOME/code-pantry/settings.yaml`, defaults).
+If you were on `v0.1.0-rc1` and relied on `-base <path>` implying
+`<path>/settings.yaml`, either pass `-config <path>/settings.yaml` explicitly or
+move the file to `~/.config/code-pantry/settings.yaml`. `status` prints which
+file is in play and which rung chose it, so you can check before trusting a run.
+The ledger is unaffected and does not move; nothing migrates and nothing is
+deleted.
+
+Coming from no install at all, there is nothing to undo: `init` against an
+existing directory is non-destructive and will not overwrite a `README.txt` you
+have edited. Two things happen on first use rather than at upgrade time. The
+first `sync` will download the raw items your inventory already names, which
+nothing has been fetching until now — check `pressure-plan`'s absence and your
+free space before pointing it at a large inventory. And the first `export` or
+`replicate` restamps the static index pages already on your media.
