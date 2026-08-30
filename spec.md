@@ -195,10 +195,13 @@ A marker file at the root of every target:
 
 ```yaml
 # /media/user/UNTITLED/.code-pantry-target
+schema_version: 1
 cid: 01JQ8ZM4P8QRST5UVWXYZ0124
 id: flashusb-a
 label: "blue Sandisk 128G"
-created: 2026-08-25
+created: 2026-08-25          # became a target; never changes
+updated: 2026-08-30          # last time this file was rewritten
+written_by: v0.2.0-rc1       # the build that rewrote it
 capacity_hint: 128G
 
 accepts:
@@ -216,6 +219,19 @@ reserve: 8G
 
 Mount path is irrelevant. Plug it into any machine, at any path — the marker says
 what it is. A human who finds it in a drawer can read it.
+
+**The marker says how old it is and what made it.** `created` is when the medium
+became a target and never changes; `updated` and `written_by` are refreshed on
+every rewrite. A drive in a drawer always raises the same question — how old is
+this, and how much should I trust its policy fields — and the file answers it
+without anything else being plugged in.
+
+**A marker outlives the binary that wrote it**, which is why `schema_version` is
+there. A newer code-pantry reads an older marker happily. An **older one refuses
+a newer marker** rather than acting on it, because these fields decide what may
+be deleted and a future field this build cannot see would be silently ignored.
+Refusing is the only safe response to a file you can tell you do not fully
+understand.
 
 **A medium with no marker is refused for writes.** That is the safety property: a
 drive plugged in for some other reason can never be filled by code-pantry.
@@ -433,13 +449,20 @@ convenience — it is the answer to "the binary won't run on this machine."
 
 ### The line the fourth surface must not cross *(ADR-0010)*
 
-> **Interactive for deciding. Never for executing.**
+> **Interactive to decide, and to start. Never to interrupt.**
 
-The first three surfaces render state. The fourth takes decisions from a human —
-adopting a discovery, arming a medium, triaging a conflict — and it stops there.
-No code path under `place`, `mirror` or `attach` waits for input, because §5's
+The TUI may **start** anything a command can start — a sync, a scan, a place, a
+mirror — and starting work from a list you are already looking at is most of the
+reason to have one. What it may never do is **block**: no code path under
+`place`, `mirror` or `attach` waits for input once it is running, because §5's
 arming principle says the confirmation already happened when the medium was
-configured. A progress bar is display, not interaction, and is fine.
+configured. A progress bar is display, not interaction, and is fine; so is
+cancelling, which is the operator withdrawing consent rather than being asked
+for it.
+
+The TUI is a front end to the commands, never a second code path. Everything it
+can start is reachable non-interactively and runs the same code the command
+does.
 
 Every interactive surface has a non-interactive equivalent chosen automatically
 by TTY detection, so a `review` run from a systemd timer completes instead of

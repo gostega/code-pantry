@@ -37,6 +37,12 @@ have edited.
 ## Unreleased
 
 ### Added
+- A marker now records `schema_version`, the code-pantry version that wrote it,
+  the date the medium became a target and the date the file was last rewritten.
+  A drive in a drawer always raises the same question — how old is this and what
+  made it — and the file answers it with nothing else plugged in. An **older**
+  code-pantry refuses a **newer** marker rather than acting on rules it cannot
+  see; a newer one reads an older marker happily.
 - Every attached medium now carries a readable copy of the catalogue —
   `manifests/ledger.yaml`, a self-contained `index.html` and a `README.txt`. A
   drive found in a drawer can tell you what the whole pantry holds, **including

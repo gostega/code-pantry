@@ -271,3 +271,108 @@ func TestParseSize(t *testing.T) {
 		}
 	}
 }
+
+// The maintainer, 2026-08-30: "a marker should include the schema version and
+// code-pantry version it was made with, and the date first written and last
+// written, etc". A drive in a drawer always raises the same question — how old
+// is this, and what made it — and the file should answer it.
+func TestMarkerRecordsItsOwnProvenance(t *testing.T) {
+	SetVersion("v0.2.0-rc1")
+	t.Cleanup(func() { Version = "dev" })
+
+	dir := t.TempDir()
+	if err := Write(dir, Marker{CID: "01JQ8ZM4P8QRST5UVWXYZ0124", ID: "flashusb-a"}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.SchemaVersion != SchemaVersion {
+		t.Errorf("schema_version = %d, want %d", m.SchemaVersion, SchemaVersion)
+	}
+	if m.WrittenBy != "v0.2.0-rc1" {
+		t.Errorf("written_by = %q, want the running version", m.WrittenBy)
+	}
+	if m.Created == "" || m.Updated == "" {
+		t.Errorf("created and updated must both be stamped: %+v", m)
+	}
+	if m.Created != m.Updated {
+		t.Errorf("on first write the two dates are the same: %q vs %q", m.Created, m.Updated)
+	}
+}
+
+// Update refreshes provenance and policy while identity stays put. The cid and
+// the created date come off the medium, not from the caller: a cid is forever,
+// and "when did this become a target" is not a thing a later write revises.
+func TestUpdateKeepsIdentityAndRefreshesProvenance(t *testing.T) {
+	SetVersion("v0.1.0")
+	t.Cleanup(func() { Version = "dev" })
+
+	dir := t.TempDir()
+	if err := Write(dir, Marker{CID: "01JQ8ZM4P8QRST5UVWXYZ0124", ID: "flashusb-a", Created: "2026-01-01"}); err != nil {
+		t.Fatal(err)
+	}
+
+	SetVersion("v0.3.0")
+	if err := Update(dir, Marker{ID: "flashusb-a", Label: "relabelled", Mode: ModeFrozen}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.CID != "01JQ8ZM4P8QRST5UVWXYZ0124" {
+		t.Errorf("a cid is forever; Update changed it to %q", m.CID)
+	}
+	if m.Created != "2026-01-01" {
+		t.Errorf("created must survive an update, got %q", m.Created)
+	}
+	if m.WrittenBy != "v0.3.0" {
+		t.Errorf("written_by should name the build that rewrote it, got %q", m.WrittenBy)
+	}
+	if m.Label != "relabelled" || m.Mode != ModeFrozen {
+		t.Errorf("policy fields are the caller's to change: %+v", m)
+	}
+
+	// Renaming in place is refused: every presence record names the old id.
+	if err := Update(dir, Marker{ID: "something-else"}); err == nil {
+		t.Error("Update must refuse to rename a target in place")
+	}
+	// Update on an unmarked medium is not a way to create one.
+	if err := Update(t.TempDir(), Marker{ID: "x"}); err == nil {
+		t.Error("Update must not create a marker where there is none")
+	}
+}
+
+// A marker outlives the binary that wrote it. These files sit on drives for
+// years and get read by whatever version is to hand — which, for a tool whose
+// premise is surviving an outage, may be much older than the one that wrote
+// them. A NEWER schema is refused rather than read with old semantics, because
+// the fields here decide what may be deleted.
+func TestANewerSchemaIsRefusedNotGuessedAt(t *testing.T) {
+	dir := write(t, "schema_version: 99\ncid: 01JQ8ZM4P8QRST5UVWXYZ0124\nid: t\nwritten_by: v9.9.9\n")
+	_, err := Read(dir)
+	if err == nil {
+		t.Fatal("a marker from a newer schema must be refused")
+	}
+	if !strings.Contains(err.Error(), "99") || !strings.Contains(err.Error(), "v9.9.9") {
+		t.Errorf("the refusal should name the schema and the build that wrote it: %v", err)
+	}
+	// And it must be refused for WRITES too, not merely reported.
+	if _, err := Require(dir); err == nil {
+		t.Error("a medium whose marker cannot be understood must not be written to")
+	}
+}
+
+// A marker written before the field existed is valid and keeps working. Older
+// files are read; newer ones are refused. The asymmetry is the point.
+func TestAMarkerWithNoSchemaVersionIsSchemaOne(t *testing.T) {
+	m, err := Read(write(t, "cid: 01JQ8ZM4P8QRST5UVWXYZ0124\nid: t\n"))
+	if err != nil {
+		t.Fatalf("a marker predating schema_version must still be read: %v", err)
+	}
+	if m.SchemaVersion != 1 {
+		t.Errorf("an absent schema_version means 1, got %d", m.SchemaVersion)
+	}
+}

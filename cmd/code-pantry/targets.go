@@ -59,6 +59,13 @@ func cmdTargetShow(p *app.Pantry, root string) error {
 	fmt.Printf("%s\n\n", root)
 	fmt.Printf("  id            %s\n", m.ID)
 	fmt.Printf("  cid           %s\n", m.CID)
+	fmt.Printf("  schema        v%d\n", m.SchemaVersion)
+	if m.Created != "" {
+		fmt.Printf("  created       %s\n", m.Created)
+	}
+	if m.Updated != "" {
+		fmt.Printf("  updated       %s   by code-pantry %s\n", m.Updated, orDash(m.WrittenBy))
+	}
 	if m.Label != "" {
 		fmt.Printf("  label         %s\n", m.Label)
 	}
@@ -146,6 +153,13 @@ func confirmTarget(root string, opts app.AddTargetOptions) (bool, error) {
 		return false, err
 	}
 	return strings.EqualFold(strings.TrimSpace(line), "yes"), nil
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "(version not recorded)"
+	}
+	return s
 }
 
 // isTTY reports whether f is an interactive terminal.

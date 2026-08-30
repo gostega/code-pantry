@@ -35,6 +35,32 @@ import (
 // drive in a drawer sees it immediately.
 const MarkerName = ".code-pantry-target"
 
+// SchemaVersion is the marker format this build understands.
+//
+// It is here because a marker outlives the binary that wrote it. These files
+// sit on drives for years and get read by whatever version is to hand on the
+// day — which, for a tool whose whole premise is surviving an outage, may be
+// considerably older than the one that wrote them.
+//
+// A marker from a NEWER schema is refused rather than read with old semantics.
+// That asymmetry is deliberate: the fields this file carries decide what may be
+// deleted, and a future version that adds, say, an exclusion list would have
+// that list silently ignored by this build. Refusing to act is the only safe
+// response to a file you can see you do not fully understand.
+const SchemaVersion = 1
+
+// Version is the code-pantry version stamped into markers this build writes, so
+// a marker can say what made it. Set from main at startup; "dev" for a build
+// outside the release path (house conventions §1 — never a literal in source).
+var Version = "dev"
+
+// SetVersion records the running build's version for markers written from here.
+func SetVersion(v string) {
+	if v != "" {
+		Version = v
+	}
+}
+
 // Role splits authoritative media from carriers. ADR-0011.
 type Role string
 
@@ -99,10 +125,28 @@ type Accepts struct {
 //
 // Every field here came off removable media. Treat it accordingly.
 type Marker struct {
-	CID          string `yaml:"cid"`
-	ID           string `yaml:"id"`
-	Label        string `yaml:"label,omitempty"`
-	Created      string `yaml:"created,omitempty"`
+	// SchemaVersion is the marker format. Absent means 1: markers written
+	// before the field existed are valid, and are not rewritten just to gain a
+	// number.
+	SchemaVersion int `yaml:"schema_version,omitempty"`
+
+	CID   string `yaml:"cid"`
+	ID    string `yaml:"id"`
+	Label string `yaml:"label,omitempty"`
+
+	// Created is the date this medium became a target, and never changes.
+	// Updated is the last time anything rewrote this file. WrittenBy is the
+	// code-pantry version that did.
+	//
+	// The maintainer asked for all three on 2026-08-30. They cost nothing and they
+	// answer the question a drive in a drawer always raises: how old is this,
+	// and what made it? A marker reading `written_by: v0.1.0-rc1` and
+	// `updated: 2026-03-04` tells you how much to trust its policy fields
+	// before you plug it into anything.
+	Created   string `yaml:"created,omitempty"`
+	Updated   string `yaml:"updated,omitempty"`
+	WrittenBy string `yaml:"written_by,omitempty"`
+
 	CapacityHint string `yaml:"capacity_hint,omitempty"`
 
 	Role          Role          `yaml:"role,omitempty"`
@@ -158,6 +202,21 @@ func ValidID(id string) bool {
 // defaulting an unknown mode to "auto" would let one claim the right to write
 // unattended. When this file stops making sense, the safe answer is to stop.
 func (m *Marker) Validate() error {
+	// Schema first: if this file is from a version that knows things this one
+	// does not, nothing below is trustworthy enough to act on.
+	if m.SchemaVersion == 0 {
+		m.SchemaVersion = 1
+	}
+	if m.SchemaVersion < 0 {
+		return fmt.Errorf("schema_version %d is not a version", m.SchemaVersion)
+	}
+	if m.SchemaVersion > SchemaVersion {
+		return fmt.Errorf(
+			"this marker is schema_version %d and this build understands %d — "+
+				"it was written by a newer code-pantry (%s) and may carry rules this build "+
+				"would ignore. Refusing to act on it rather than guessing",
+			m.SchemaVersion, SchemaVersion, orUnknown(m.WrittenBy))
+	}
 	if !ValidID(m.ID) {
 		return fmt.Errorf("id %q is not a valid target id "+
 			"(lower-case letters, digits, dot, dash and underscore; up to 64 characters)", m.ID)
@@ -264,6 +323,13 @@ func (m Marker) AcceptsItem(it rule.Item, labels []string) bool {
 	return m.rule.Match(it)
 }
 
+func orUnknown(s string) string {
+	if s == "" {
+		return "version not recorded"
+	}
+	return s
+}
+
 // Armed reports whether this medium is configured to delete without asking.
 // The one place in the program that removes data checks this, and it is
 // answered by the medium's own marker file — never by a flag, never by a
@@ -344,15 +410,56 @@ func IsMarked(root string) bool {
 // copy the ledger believes exists on a drive that no longer answers to that
 // name.
 func Write(root string, m Marker) error {
-	if err := m.Validate(); err != nil {
-		return err
-	}
 	path := MarkerPath(root)
 	if _, err := os.Stat(path); err == nil {
 		return fmt.Errorf("%s already exists — a medium keeps the identity it was given (docs/adr/0008)", path)
 	}
 	if m.Created == "" {
-		m.Created = time.Now().UTC().Format("2006-01-02")
+		m.Created = today()
+	}
+	return writeMarker(path, m)
+}
+
+// Update rewrites an existing marker, keeping everything that is identity and
+// refreshing everything that is provenance.
+//
+// The cid and the created date are taken from the file on the medium, not from
+// the caller: a cid is forever (AGENTS.md principle 10), and "when did this
+// become a target" is not a thing a later write gets to revise. Everything else
+// — policy, labels, rules — is the caller's to change, which is the point.
+func Update(root string, m Marker) error {
+	existing, err := Read(root)
+	if err != nil {
+		return err
+	}
+	m.CID = existing.CID
+	m.Created = existing.Created
+	if m.Created == "" {
+		m.Created = today()
+	}
+	if m.ID == "" {
+		m.ID = existing.ID
+	}
+	if m.ID != existing.ID {
+		return fmt.Errorf(
+			"refusing to rename target %q to %q in place: every presence record names the old id. "+
+				"Edit %s by hand if you mean it",
+			existing.ID, m.ID, MarkerPath(root))
+	}
+	return writeMarker(MarkerPath(root), m)
+}
+
+func today() string { return time.Now().UTC().Format("2006-01-02") }
+
+func writeMarker(path string, m Marker) error {
+	// Provenance is stamped here rather than by each caller, so there is no way
+	// to write a marker that does not say what made it or when.
+	m.SchemaVersion = SchemaVersion
+	m.Updated = today()
+	m.WrittenBy = Version
+
+	if err := m.Validate(); err != nil {
+		return err
 	}
 	body, err := yaml.Marshal(m)
 	if err != nil {
@@ -373,6 +480,10 @@ func Write(root string, m Marker) error {
 		"# mode: auto + fill: mirror + mirror_policy: hard DELETES WITHOUT ASKING,\n" +
 		"# unattended, by design. Arming it is the decision; using it is not. If that\n" +
 		"# is not what you want, this file is where you say so.\n" +
+		"#\n" +
+		"# created / updated / written_by / schema_version say how old this file is and\n" +
+		"# what made it. A newer code-pantry can read an older marker; an OLDER one\n" +
+		"# refuses a newer schema rather than acting on rules it cannot see.\n" +
 		"\n"
 	return os.WriteFile(path, append([]byte(header), body...), 0o644)
 }
