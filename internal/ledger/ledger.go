@@ -200,6 +200,12 @@ func migrate(db *sql.DB) error {
 	for _, m := range []struct{ table, column, decl string }{
 		{"presence", "verified_at", "TEXT NOT NULL DEFAULT ''"},
 		{"presence", "verify_result", "TEXT NOT NULL DEFAULT ''"},
+		// Space figures are LAST-KNOWN, not current: they are measured while a
+		// medium is attached and kept so an unplugged drive can still answer
+		// "how full were you" with a date instead of a zero (TASK-28, AC #6).
+		{"targets", "capacity_bytes", "INTEGER NOT NULL DEFAULT 0"},
+		{"targets", "free_bytes", "INTEGER NOT NULL DEFAULT 0"},
+		{"targets", "space_seen", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		has, err := hasColumn(db, m.table, m.column)
 		if err != nil {
@@ -490,6 +496,16 @@ type Target struct {
 	Root     string
 	Online   bool
 	LastSeen time.Time
+
+	// CapacityBytes and FreeBytes are the medium's space figures as of
+	// SpaceSeen — measured while it was attached, kept after it left. They are
+	// deliberately in the ledger and not the marker: the marker's
+	// capacity_hint is what a human wrote once, these are what statfs said.
+	// SpaceSeen zero means never measured, which renders as an absence, not as
+	// an empty drive.
+	CapacityBytes int64
+	FreeBytes     int64
+	SpaceSeen     time.Time
 }
 
 // Targets returns every medium the ledger has ever seen, ordered by id.
@@ -498,7 +514,8 @@ type Target struct {
 // unplugged most of the time, and a target list that showed only what is
 // currently mounted would answer a question nobody asked.
 func (s *Store) Targets() ([]Target, error) {
-	rows, err := s.db.Query(`SELECT cid,id,label,root,online,last_seen FROM targets ORDER BY id`)
+	rows, err := s.db.Query(`SELECT cid,id,label,root,online,last_seen,
+       capacity_bytes,free_bytes,space_seen FROM targets ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -507,24 +524,40 @@ func (s *Store) Targets() ([]Target, error) {
 	for rows.Next() {
 		var t Target
 		var online int
-		var seen string
-		if err := rows.Scan(&t.CID, &t.ID, &t.Label, &t.Root, &online, &seen); err != nil {
+		var seen, spaceSeen string
+		if err := rows.Scan(&t.CID, &t.ID, &t.Label, &t.Root, &online, &seen,
+			&t.CapacityBytes, &t.FreeBytes, &spaceSeen); err != nil {
 			return nil, err
 		}
 		t.Online = online == 1
 		t.LastSeen, _ = time.Parse(stamp, seen)
+		if spaceSeen != "" {
+			t.SpaceSeen, _ = time.Parse(stamp, spaceSeen)
+		}
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// RecordTargetSpace stores what statfs measured on an attached medium. Only
+// ever called with a live measurement — the whole value of the columns is that
+// they are last-KNOWN, and writing a guess into them would poison that.
+func (s *Store) RecordTargetSpace(id string, capacity, free int64) error {
+	_, err := s.db.Exec(
+		`UPDATE targets SET capacity_bytes=?, free_bytes=?, space_seen=? WHERE id=?`,
+		capacity, free, time.Now().UTC().Format(stamp), id)
+	return err
 }
 
 // TargetByID looks a medium up by the id in its marker file.
 func (s *Store) TargetByID(id string) (Target, bool, error) {
 	var t Target
 	var online int
-	var seen string
-	err := s.db.QueryRow(`SELECT cid,id,label,root,online,last_seen FROM targets WHERE id=?`, id).
-		Scan(&t.CID, &t.ID, &t.Label, &t.Root, &online, &seen)
+	var seen, spaceSeen string
+	err := s.db.QueryRow(`SELECT cid,id,label,root,online,last_seen,
+       capacity_bytes,free_bytes,space_seen FROM targets WHERE id=?`, id).
+		Scan(&t.CID, &t.ID, &t.Label, &t.Root, &online, &seen,
+			&t.CapacityBytes, &t.FreeBytes, &spaceSeen)
 	if err == sql.ErrNoRows {
 		return t, false, nil
 	}
@@ -533,6 +566,9 @@ func (s *Store) TargetByID(id string) (Target, bool, error) {
 	}
 	t.Online = online == 1
 	t.LastSeen, _ = time.Parse(stamp, seen)
+	if spaceSeen != "" {
+		t.SpaceSeen, _ = time.Parse(stamp, spaceSeen)
+	}
 	return t, true, nil
 }
 
