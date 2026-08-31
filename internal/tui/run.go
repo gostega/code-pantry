@@ -35,6 +35,12 @@ func Run(p *app.Pantry, version string) error {
 		return ErrNotInteractive
 	}
 	_, err := tea.NewProgram(New(p, version), tea.WithAltScreen()).Run()
+	if err == nil {
+		// The sign-off, printed onto the ordinary screen after the alternate
+		// one folds away — the way a machine of the era told you it had
+		// stopped, rather than simply going dark.
+		fmt.Println(styMuted.Render("SYSTEM HALTED. THE SHELF KEEPS WHAT YOU GAVE IT."))
+	}
 	return err
 }
 

@@ -45,6 +45,12 @@ type Model struct {
 	pending []app.Pending
 	counts  app.ReviewCounts
 	plan    app.Plan
+	spaces  []app.DeviceSpace
+
+	// now drives the header clock. A terminal that shows the time is a
+	// terminal someone can leave a note against — "the sync ran at 03:12" —
+	// and every serious console of the era carried one.
+	now time.Time
 
 	// busy names the action currently running, empty when idle. Actions run on
 	// their own goroutine and never read input; this is display only.
@@ -57,15 +63,33 @@ type Model struct {
 	ignoring   bool
 	ignoreText string
 
+	// Media interaction state: the attach preview for one medium (TASK-29).
+	preview    *app.Preview
+	previewFor string
+
+	// The command line. `:` opens it, the way every editor and monitor of the
+	// era had a place you typed a word and the machine did the thing. It runs
+	// exactly the actions the hotkeys run — no second implementation.
+	cmdMode bool
+	cmdText string
+
 	quitting bool
 }
 
 // New builds the model over an already-open pantry.
 func New(p *app.Pantry, version string) Model {
-	return Model{p: p, version: version, cursor: map[view]int{}}
+	return Model{p: p, version: version, cursor: map[view]int{}, now: time.Now()}
 }
 
-func (m Model) Init() tea.Cmd { return m.reload() }
+func (m Model) Init() tea.Cmd { return tea.Batch(m.reload(), tickClock()) }
+
+// tickClock advances the header clock. Once a minute: the clock is there to
+// timestamp what you are looking at, not to count seconds at you.
+func tickClock() tea.Cmd {
+	return tea.Tick(time.Minute, func(t time.Time) tea.Msg { return clockMsg(t) })
+}
+
+type clockMsg time.Time
 
 // ── messages ────────────────────────────────────────────────────────────────
 
@@ -76,7 +100,13 @@ type loadedMsg struct {
 	pending []app.Pending
 	counts  app.ReviewCounts
 	plan    app.Plan
+	spaces  []app.DeviceSpace
 	err     error
+}
+
+type previewMsg struct {
+	pv  app.Preview
+	err error
 }
 
 type doneMsg struct {
@@ -112,7 +142,20 @@ func (m Model) reload() tea.Cmd {
 			out.err = err
 			return out
 		}
+		if out.spaces, err = p.Spaces(); err != nil {
+			out.err = err
+			return out
+		}
 		return out
+	}
+}
+
+// loadPreview computes the attach preview for one medium, off the goroutine.
+func (m Model) loadPreview(targetID string) tea.Cmd {
+	p := m.p
+	return func() tea.Msg {
+		pv, err := p.PreviewAttach(targetID)
+		return previewMsg{pv: pv, err: err}
 	}
 }
 
@@ -201,8 +244,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case loadedMsg:
 		m.rows, m.sum = msg.rows, msg.sum
 		m.targets, m.pending, m.counts, m.plan = msg.targets, msg.pending, msg.counts, msg.plan
+		m.spaces = msg.spaces
 		m.lastErr = msg.err
 		return m, nil
+
+	case previewMsg:
+		if msg.err != nil {
+			m.lastErr, m.preview = msg.err, nil
+			return m, nil
+		}
+		pv := msg.pv
+		m.preview = &pv
+		return m, nil
+
+	case clockMsg:
+		m.now = time.Time(msg)
+		return m, tickClock()
 
 	case doneMsg:
 		m.busy = ""
@@ -225,6 +282,35 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch k.String() {
 		case "esc", "enter", "q":
 			m.adopting = ""
+		}
+		return m, nil
+	}
+	if m.preview != nil {
+		switch k.String() {
+		case "esc", "enter", "q":
+			m.preview, m.previewFor = nil, ""
+		}
+		return m, nil
+	}
+	if m.cmdMode {
+		switch k.String() {
+		case "esc":
+			m.cmdMode, m.cmdText = false, ""
+		case "enter":
+			m.cmdMode = false
+			cmd := m.runCommand(strings.TrimSpace(m.cmdText))
+			m.cmdText = ""
+			return m, cmd
+		case "backspace":
+			if n := len(m.cmdText); n > 0 {
+				m.cmdText = m.cmdText[:n-1]
+			}
+		default:
+			if s := k.String(); len(s) == 1 {
+				m.cmdText += s
+			} else if s == "space" {
+				m.cmdText += " "
+			}
 		}
 		return m, nil
 	}
@@ -290,6 +376,19 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "r":
 		return m, m.reload()
+	case ":":
+		m.cmdMode, m.cmdText = true, ""
+		return m, nil
+	case "enter":
+		// On the media screen, enter answers "if I plug this in right now,
+		// what changes?" for the selected medium (TASK-29). Nothing happens;
+		// the preview is a reading, not an action.
+		if m.view == viewMedia {
+			if t, ok := m.currentTarget(); ok {
+				m.previewFor = t.ID
+				return m, m.loadPreview(t.ID)
+			}
+		}
 
 	// Actions. Each starts real work; none of them waits for anything.
 	case "s":
@@ -339,6 +438,74 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+// runCommand is the command line doing what the hotkeys do, plus three words
+// that are older than the aesthetic. It holds no logic: every real command
+// dispatches into the same run() the hotkeys use.
+func (m *Model) runCommand(text string) tea.Cmd {
+	switch strings.ToLower(text) {
+	case "":
+		return nil
+	case "scan", "sync", "replicate", "export":
+		action := strings.ToLower(text)
+		if m.busy != "" {
+			m.lastErr = fmt.Errorf("%s is already running", m.busy)
+			return nil
+		}
+		m.busy, m.lastErr = action, nil
+		return m.run(action)
+	case "refresh":
+		return m.reload()
+	case "shelf", "media", "review", "plan":
+		for i, name := range viewNames {
+			if strings.EqualFold(name, text) {
+				m.view = view(i)
+			}
+		}
+		return nil
+	case "quit", "exit", "bye":
+		m.quitting = true
+		return tea.Quit
+
+	// Colossal Cave Adventure, 1976. If you know, you know; if you do not,
+	// nothing here will ever tell you. That is the whole etiquette of it.
+	case "xyzzy":
+		m.lastMsg, m.lastErr = "NOTHING HAPPENS.", nil
+		return nil
+	case "plugh":
+		m.lastMsg, m.lastErr = `A HOLLOW VOICE SAYS "PLUGH".`, nil
+		return nil
+	case "llama":
+		// For the operator who asked for the Winamp of it all.
+		m.lastMsg, m.lastErr = "IT REALLY WHIPS THE LLAMA'S ASS.", nil
+		return nil
+
+	case "help", "?":
+		m.lastMsg, m.lastErr = "COMMANDS: SCAN · SYNC · REPLICATE · EXPORT · REFRESH · SHELF · MEDIA · REVIEW · PLAN · QUIT", nil
+		return nil
+	}
+	// RT-11's voice for this, which said everything in one character.
+	m.lastErr = fmt.Errorf("?%s IS NOT A COMMAND — TRY HELP", strings.ToUpper(text))
+	return nil
+}
+
+func (m Model) currentTarget() (app.TargetView, bool) {
+	i := m.cursor[viewMedia]
+	if i < 0 || i >= len(m.targets) {
+		return app.TargetView{}, false
+	}
+	return m.targets[i], true
+}
+
+// spaceFor finds the measured space for one medium, if any.
+func (m Model) spaceFor(id string) (app.DeviceSpace, bool) {
+	for _, d := range m.spaces {
+		if d.TargetID == id {
+			return d, true
+		}
+	}
+	return app.DeviceSpace{}, false
 }
 
 func (m Model) currentPending() (app.Pending, bool) {

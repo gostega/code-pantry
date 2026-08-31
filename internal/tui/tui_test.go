@@ -372,3 +372,89 @@ func TestEveryViewRenders(t *testing.T) {
 		}
 	}
 }
+
+// TASK-28 AC #7/#14: the media screen carries each medium's space as a bar of
+// distinct characters, so the picture survives colour being stripped away.
+func TestMediaScreenDrawsTheSpaceBar(t *testing.T) {
+	p, base := testPantry(t)
+
+	// Something on the shelf, so the local medium has a managed band.
+	dir := filepath.Join(base, "critical-assets", "proxmox-iso")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "proxmox.iso"), make([]byte, 1<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Scan(); err != nil {
+		t.Fatal(err)
+	}
+
+	m := loaded(t, p)
+	m = press(t, m, "2")
+	got := m.View()
+	for _, want := range []string{"[", "]", "FREE", "SELECTED:"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the media screen should carry %q:\n%s", want, got)
+		}
+	}
+	if !strings.Contains(got, "█") && !strings.Contains(got, "▓") {
+		t.Error("the space bar must use distinct band characters, not colour alone")
+	}
+}
+
+// TASK-29 AC #13: enter on a medium previews what attach would change, and the
+// preview is a modal reading — esc puts the screen back.
+func TestEnterOnAMediumOpensTheAttachPreview(t *testing.T) {
+	p, _ := testPantry(t)
+	m := loaded(t, p)
+	m = press(t, m, "2", "enter")
+	if m.preview == nil {
+		t.Fatal("enter on the media screen should open the attach preview")
+	}
+	if !strings.Contains(m.View(), "ATTACH PREVIEW") {
+		t.Error("the preview modal should render")
+	}
+	if !strings.Contains(m.View(), "esc to go back") {
+		t.Error("the preview must say how to leave it")
+	}
+	m = press(t, m, "esc")
+	if m.preview != nil {
+		t.Error("esc should close the preview")
+	}
+}
+
+// The command line runs the same actions the hotkeys run — no second
+// implementation — and refuses what it does not know, loudly.
+func TestTheCommandLineRunsRealCommands(t *testing.T) {
+	p, _ := testPantry(t)
+	m := loaded(t, p)
+
+	m = press(t, m, ":", "s", "c", "a", "n", "enter")
+	if m.lastErr != nil {
+		t.Fatalf(":scan failed: %v", m.lastErr)
+	}
+	if !strings.HasPrefix(m.lastMsg, "scan:") {
+		t.Errorf(":scan should have run the real scan, got %q", m.lastMsg)
+	}
+
+	m = press(t, m, ":", "f", "r", "o", "b", "enter")
+	if m.lastErr == nil || !strings.Contains(m.lastErr.Error(), "NOT A COMMAND") {
+		t.Errorf("an unknown command must be refused plainly, got %v", m.lastErr)
+	}
+}
+
+// Three words from 1976. They must never collide with the working keys —
+// which is why they live behind the command line, not on bare keystrokes.
+func TestTheMagicWordsAnswerQuietly(t *testing.T) {
+	p, _ := testPantry(t)
+	m := loaded(t, p)
+
+	m = press(t, m, ":", "x", "y", "z", "z", "y", "enter")
+	if m.lastMsg != "NOTHING HAPPENS." {
+		t.Errorf("xyzzy should do exactly nothing, audibly; got %q", m.lastMsg)
+	}
+	if m.busy != "" {
+		t.Error("a magic word must not start real work")
+	}
+}
