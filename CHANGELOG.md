@@ -14,6 +14,28 @@ Everything below is what v0.1.0 will contain. `v0.1.0-rc1` (2026-08-25) was cut
 from part of it; it is a tag, not a release.
 
 ### Added
+- **The terminal view wears its phosphor.** P1 green on glass, block capitals,
+  a clock in the masthead so a screen can be quoted with a time on it, `READY.`
+  when the machine is idle, and a sign-off when it halts. The look TASK-31
+  settled: the TUI is Phosphor-only while the web UI gets switchable skins. A
+  `:` command line runs exactly what the hotkeys run — and knows three words
+  older than the aesthetic, which answer quietly and start nothing.
+- **Each medium's space, measured and banded.** `code-pantry devices` and the
+  TUI's Media screen draw every drive as a bar — cannot be remade / keep if
+  possible / safe to discard first / waiting on you / outside the pantry /
+  free — with the two counts that matter most beneath: items existing on **no
+  other medium**, and items not verified in over six months. Capacity and free
+  are what `statfs` says, never a guess; a drive in a drawer shows its
+  last-known shape **with the date**, never a zero. The printed form carries
+  its bands in distinct characters and no colour at all, so it survives a
+  pipe, a timer log and a monochrome console.
+- **The attach preview.** Enter on a medium in the TUI answers "if I plug this
+  in right now, what changes?" — the removal list first, because that is the
+  half an armed hard mirror carries out unattended, then what would be copied
+  on, what would not fit against the medium's reserve, and free space before
+  and after. Computed from the same placement resolution the real thing uses,
+  so it cannot drift from what it previews. Nothing about it gates or prompts
+  the mirror when it runs for real.
 - `verify` re-reads what is on the shelf and checks it against the ledger,
   tiered by how badly you would miss it: an ISO you cannot download again gets
   looked at weekly, a tarball you could rebuild twice a year. `verify --deep`
@@ -154,6 +176,13 @@ from part of it; it is a tag, not a release.
   translated; the tool does not rewrite that file. `code-pantry drift` lists them.
 - Drivers other than `git` and `raw` are legal schema values with no
   implementation. Naming one reports "not implemented in this build".
+
+Upgrade: migrates data on first start — the ledger's `targets` table gains
+three columns (`capacity_bytes`, `free_bytes`, `space_seen`) for the last-known
+space figures. The migration is additive and idempotent: nothing is rewritten,
+dropped or reinterpreted, existing rows read as never-measured (rendered as an
+absence, not an empty drive), and an older binary opening the migrated ledger
+simply ignores the columns it does not know about.
 
 Upgrade: config change — settings now resolve through one fixed order (`-config`,
 `$CODE_PANTRY_CONFIG`, `$XDG_CONFIG_HOME/code-pantry/settings.yaml`, defaults).
