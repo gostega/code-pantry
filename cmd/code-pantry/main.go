@@ -40,6 +40,7 @@ Commands:
   list         one line per item
   discovered   unreviewed items found by the last scan
   targets      every medium the pantry spans, and which are attached
+  devices      each medium's space, banded by how replaceable its contents are
   target add   make a medium part of the pantry (writes its marker)
   target show  what a medium says about itself
   drift        uses of superseded field names in inventory.yaml
@@ -218,6 +219,8 @@ func run() error {
 		return cmdExport(p)
 	case "targets":
 		return cmdTargets(p)
+	case "devices":
+		return cmdDevices(p)
 	case "place":
 		return cmdPlace(p, *dryRun)
 	case "replicate":

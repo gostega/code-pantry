@@ -212,3 +212,38 @@ func TestIgnoredDiscoveriesAreCountedNotListed(t *testing.T) {
 		t.Error("but it must still be counted, so nothing is silently forgotten")
 	}
 }
+
+// TASK-28 AC #14: the devices printout carries its bands in distinct
+// characters with no colour at all, so it survives a pipe, a dumb terminal
+// and a monochrome console unchanged.
+func TestDevicesPrintsBandsAsCharacters(t *testing.T) {
+	var b strings.Builder
+	Devices(&b, []DeviceRow{
+		{
+			ID: "linux-2tb", Policy: "archive / fill / hard", Online: true,
+			CapacityBytes: 100 << 30, FreeBytes: 40 << 30, Measured: "2026-09-01",
+			ProtectBytes: 20 << 30, ProtectItems: 4,
+			WaitingBytes: 10 << 30, WaitingItems: 3, NeverReviewed: 2,
+			OutsideBytes: 30 << 30,
+			SoleItems:    1, SoleBytes: 5 << 30,
+		},
+		{
+			ID: "flashusb-a", Online: false, LastSeen: "2026-08-11",
+			CapacityBytes: 100 << 30, FreeBytes: 90 << 30, Measured: "2026-08-11",
+		},
+		{ID: "never-seen", Online: false},
+	})
+	out := b.String()
+
+	for _, want := range []string{"█", "▓", "▒", "·", "waiting on you", "← 2 never reviewed",
+		"outside the pantry", "1 item here exists on no other medium",
+		"figures are last-known (2026-08-11), not current",
+		"never measured — attach it once to learn its shape"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("devices output should carry %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "\x1b[") {
+		t.Error("the printed form must carry no colour escapes at all")
+	}
+}
