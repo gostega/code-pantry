@@ -14,6 +14,12 @@ Everything below is what v0.1.0 will contain. `v0.1.0-rc1` (2026-08-25) was cut
 from part of it; it is a tag, not a release.
 
 ### Added
+- `verify` re-reads what is on the shelf and checks it against the ledger,
+  tiered by how badly you would miss it: an ISO you cannot download again gets
+  looked at weekly, a tarball you could rebuild twice a year. `verify --deep`
+  checks everything regardless. **A mismatch is never repaired** — nothing is
+  re-downloaded and the recorded checksum is not overwritten, because the
+  disagreement is the information. Exits 2 so a timer notices.
 - `spread:` alongside `copies:`. `copies: 3` means three media, which three USB
   sticks satisfy — three copies, but one failure mode: same batch, same fire,
   same format going obsolete. `spread: [medium_kind]` says no two of them may be

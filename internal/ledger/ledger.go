@@ -26,6 +26,37 @@ type Presence struct {
 	SHA256       string
 	LastSeen     time.Time
 	TargetOnline bool
+
+	// VerifiedAt is when the bytes were last actually re-read and hashed, and
+	// VerifyResult what came of it. Distinct from LastSeen on purpose: seeing
+	// that a file is still there is not the same as knowing it still says what
+	// it said, and conflating the two is how bit-rot goes unnoticed for years.
+	VerifiedAt   time.Time
+	VerifyResult VerifyResult
+}
+
+// VerifyResult is what the last verification concluded.
+type VerifyResult string
+
+const (
+	// VerifyUnknown: never verified. The starting state, and not a problem —
+	// just an absence of evidence.
+	VerifyUnknown VerifyResult = ""
+	// VerifyOK: re-read and the checksum matched.
+	VerifyOK VerifyResult = "ok"
+	// VerifyMismatch: re-read and the checksum did NOT match. The bytes on the
+	// disk are not the bytes the ledger recorded.
+	VerifyMismatch VerifyResult = "mismatch"
+	// VerifyMissing: the file the ledger points at was not there to read.
+	VerifyMissing VerifyResult = "missing"
+	// VerifyUnreadable: it is there and could not be read. Not the same as
+	// missing, and not the same as wrong.
+	VerifyUnreadable VerifyResult = "unreadable"
+)
+
+// Bad reports whether this result is one somebody has to look at.
+func (v VerifyResult) Bad() bool {
+	return v == VerifyMismatch || v == VerifyMissing || v == VerifyUnreadable
 }
 
 // Row is an item as the ledger knows it, joined with what is known about its
@@ -147,7 +178,64 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("creating schema: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrating schema: %w", err)
+	}
 	return &Store{db: db, path: path}, nil
+}
+
+// migrate adds columns to tables that already exist.
+//
+// `CREATE TABLE IF NOT EXISTS` does nothing to a table that is already there,
+// so a new column never appears in a ledger written by an older build. That
+// matters here more than in most programs: the whole premise is that a pantry
+// created two years ago still opens, and refusing to run against it would be
+// the tool failing at the one moment it exists for.
+//
+// Additive only, and each step is idempotent. Nothing here drops or rewrites a
+// column, so an older binary opening a newer ledger simply ignores what it does
+// not know about.
+func migrate(db *sql.DB) error {
+	for _, m := range []struct{ table, column, decl string }{
+		{"presence", "verified_at", "TEXT NOT NULL DEFAULT ''"},
+		{"presence", "verify_result", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		has, err := hasColumn(db, m.table, m.column)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s",
+			m.table, m.column, m.decl)); err != nil {
+			return fmt.Errorf("adding %s.%s: %w", m.table, m.column, err)
+		}
+	}
+	return nil
+}
+
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -219,14 +307,19 @@ ON CONFLICT(cid,target_id) DO UPDATE SET
 func (s *Store) PresenceAt(cid, targetID string) (Presence, bool) {
 	var p Presence
 	var seen string
+	var verified, result string
 	err := s.db.QueryRow(`
-SELECT cid,target_id,path,size_bytes,sha256,last_seen
+SELECT cid,target_id,path,size_bytes,sha256,last_seen,verified_at,verify_result
 FROM presence WHERE cid = ? AND target_id = ?`, cid, targetID).
-		Scan(&p.CID, &p.TargetID, &p.Path, &p.SizeBytes, &p.SHA256, &seen)
+		Scan(&p.CID, &p.TargetID, &p.Path, &p.SizeBytes, &p.SHA256, &seen, &verified, &result)
 	if err != nil {
 		return Presence{}, false
 	}
 	p.LastSeen, _ = time.Parse(stamp, seen)
+	if verified != "" {
+		p.VerifiedAt, _ = time.Parse(stamp, verified)
+	}
+	p.VerifyResult = VerifyResult(result)
 	return p, true
 }
 
@@ -305,6 +398,20 @@ func (s *Store) Reviews() (map[string]Review, error) {
 	return out, rows.Err()
 }
 
+// RecordVerification stores the outcome of re-reading one copy.
+//
+// It writes ONLY the verification columns. A mismatch must not quietly update
+// the recorded sha256 to whatever is on the disk now — that would turn the
+// discovery "these bytes changed" into "these bytes are fine", which is the one
+// thing verification exists to prevent. The ledger keeps what it recorded; the
+// disagreement is the information (AGENTS.md principle 2).
+func (s *Store) RecordVerification(cid, targetID string, result VerifyResult, when time.Time) error {
+	_, err := s.db.Exec(
+		`UPDATE presence SET verified_at=?, verify_result=? WHERE cid=? AND target_id=?`,
+		when.UTC().Format(stamp), string(result), cid, targetID)
+	return err
+}
+
 // ForgetPresence removes one item's presence on one target.
 //
 // Called only when a target is ONLINE and the bytes are demonstrably not there.
@@ -319,7 +426,8 @@ func (s *Store) ForgetPresence(cid, targetID string) error {
 // PresenceOn returns every recorded copy on one target.
 func (s *Store) PresenceOn(targetID string) ([]Presence, error) {
 	rows, err := s.db.Query(
-		`SELECT cid,target_id,path,size_bytes,sha256,last_seen FROM presence WHERE target_id=? ORDER BY cid`,
+		`SELECT cid,target_id,path,size_bytes,sha256,last_seen,verified_at,verify_result
+FROM presence WHERE target_id=? ORDER BY cid`,
 		targetID)
 	if err != nil {
 		return nil, err
@@ -328,11 +436,16 @@ func (s *Store) PresenceOn(targetID string) ([]Presence, error) {
 	var out []Presence
 	for rows.Next() {
 		var p Presence
-		var seen string
-		if err := rows.Scan(&p.CID, &p.TargetID, &p.Path, &p.SizeBytes, &p.SHA256, &seen); err != nil {
+		var seen, verified, result string
+		if err := rows.Scan(&p.CID, &p.TargetID, &p.Path, &p.SizeBytes, &p.SHA256,
+			&seen, &verified, &result); err != nil {
 			return nil, err
 		}
 		p.LastSeen, _ = time.Parse(stamp, seen)
+		if verified != "" {
+			p.VerifiedAt, _ = time.Parse(stamp, verified)
+		}
+		p.VerifyResult = VerifyResult(result)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -486,7 +599,7 @@ FROM items ORDER BY cid`)
 func (s *Store) attachPresence(items []Row) ([]Row, error) {
 	rows, err := s.db.Query(`
 SELECT p.cid, p.target_id, p.path, p.size_bytes, p.sha256, p.last_seen,
-       COALESCE(t.online, 0)
+       p.verified_at, p.verify_result, COALESCE(t.online, 0)
 FROM presence p LEFT JOIN targets t ON t.id = p.target_id
 ORDER BY p.target_id`)
 	if err != nil {
@@ -497,13 +610,17 @@ ORDER BY p.target_id`)
 	byCID := map[string][]Presence{}
 	for rows.Next() {
 		var p Presence
-		var seen string
+		var seen, verified, result string
 		var online int
 		if err := rows.Scan(&p.CID, &p.TargetID, &p.Path, &p.SizeBytes,
-			&p.SHA256, &seen, &online); err != nil {
+			&p.SHA256, &seen, &verified, &result, &online); err != nil {
 			return nil, err
 		}
 		p.LastSeen, _ = time.Parse(stamp, seen)
+		if verified != "" {
+			p.VerifiedAt, _ = time.Parse(stamp, verified)
+		}
+		p.VerifyResult = VerifyResult(result)
 		p.TargetOnline = online == 1
 		byCID[p.CID] = append(byCID[p.CID], p)
 	}

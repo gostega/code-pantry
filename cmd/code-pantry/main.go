@@ -45,6 +45,7 @@ Commands:
   drift        uses of superseded field names in inventory.yaml
   export       write the self-contained static index
   place        what would be copied to each medium, and why
+  verify       re-read what is on the shelf and check it against the ledger
   replicate    write the ledger snapshot onto attached media
   version      print the version
 
@@ -65,6 +66,7 @@ Flags:
   -location    where it normally lives, so copies can be spread across places
   -yes         skip the confirmation for target add
   -dry-run     print the plan and change nothing
+  -deep        with verify: check everything, ignoring tiers and the hash limit
 
 A medium with no .code-pantry-target marker is never written to. That is the
 safety property: a drive plugged in for some other reason cannot be filled by
@@ -108,6 +110,7 @@ func run() error {
 		reserve   = flag.String("reserve", "", "keep this much free, e.g. 8G")
 		assumeYes = flag.Bool("yes", false, "skip the confirmation for target add")
 		dryRun    = flag.Bool("dry-run", false, "print the plan and change nothing")
+		deep      = flag.Bool("deep", false, "verify everything, ignoring the tier schedule and hash limit")
 	)
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	flag.Parse()
@@ -164,7 +167,7 @@ func run() error {
 	// scan, sync, replicate, export — all write.
 	writes := map[string]bool{
 		"init": true, "sync": true, "scan": true, "export": true,
-		"target": true, "place": true, "replicate": true, "": true,
+		"target": true, "place": true, "replicate": true, "verify": true, "": true,
 	}[cmd]
 
 	p, err := app.Open(app.Options{
@@ -219,6 +222,8 @@ func run() error {
 		return cmdPlace(p, *dryRun)
 	case "replicate":
 		return cmdReplicate(p)
+	case "verify":
+		return cmdVerify(p, *deep, *item)
 	case "target":
 		switch arg(1) {
 		case "add":
