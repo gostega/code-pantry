@@ -195,8 +195,8 @@ func TestMirrorIsWrittenAndSaysWhatItIs(t *testing.T) {
 	for _, want := range []string{
 		"proxmox-ve-iso",
 		"not_recoverable_offline",
-		"PRESENT-ELSEWHERE",  // the offline copy must read as held, not lost
-		"never read back",     // the mirror must explain its own status
+		"PRESENT-ELSEWHERE", // the offline copy must read as held, not lost
+		"never read back",   // the mirror must explain its own status
 		"generation: 1",
 	} {
 		if !strings.Contains(text, want) {

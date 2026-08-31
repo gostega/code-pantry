@@ -38,12 +38,12 @@ func TestCIDsSortByCreationTime(t *testing.T) {
 
 func TestValidCIDRejectsMalformed(t *testing.T) {
 	cases := map[string]string{
-		"too short":            "01JQ8ZK3M7NPQR4STVWXYZ012",
-		"too long":             "01JQ8ZK3M7NPQR4STVWXYZ01234",
-		"empty":                "",
-		"excluded letter I":    "01JQ8ZK3M7NPQR4STVWXYZI123"[:26],
-		"lowercase":            "01jq8zk3m7npqr4stvwxyz0123",
-		"non-alphanumeric":     "01JQ8ZK3M7NPQR4STVWXYZ-123",
+		"too short":         "01JQ8ZK3M7NPQR4STVWXYZ012",
+		"too long":          "01JQ8ZK3M7NPQR4STVWXYZ01234",
+		"empty":             "",
+		"excluded letter I": "01JQ8ZK3M7NPQR4STVWXYZI123"[:26],
+		"lowercase":         "01jq8zk3m7npqr4stvwxyz0123",
+		"non-alphanumeric":  "01JQ8ZK3M7NPQR4STVWXYZ-123",
 	}
 	for name, in := range cases {
 		if err := ValidCID(in); err == nil {

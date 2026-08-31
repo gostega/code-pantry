@@ -43,7 +43,7 @@ type LegacyFields struct {
 // put it, "not everything is built — some things are downloaded, exported,
 // restored, installed, or regenerated". The mapping below is that rename.
 var legacyRecoverability = map[string]Recoverability{
-	"buildable_from_cached_source":    FullyRecoverable,
+	"buildable_from_cached_source":     FullyRecoverable,
 	"buildable_if_toolchain_available": RecoverableWithToolchain,
 	"theoretically_buildable":          SourceNotVerified,
 	"cannot_build_locally":             NotRecoverable,
