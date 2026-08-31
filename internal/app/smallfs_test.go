@@ -54,6 +54,15 @@ func inSmallFS(t *testing.T, testName string, sizeMB int) (string, bool) {
 	if os.Getenv("CODE_PANTRY_IN_SMALL_FS") == "1" {
 		return "", false // already inside; the caller should just run
 	}
+	// A real small filesystem was handed to us — CI mounts one, because a
+	// runner's kernel may refuse unprivileged user namespaces and a test that
+	// silently skips is a test nobody is running. The unshare dance below is
+	// the FALLBACK for a developer's machine, not the primary path, and trying
+	// it first is what made CI skip the very tests it mounts a tmpfs to
+	// guarantee.
+	if os.Getenv("CODE_PANTRY_SMALL_FS") != "" {
+		return "", false
+	}
 	if _, err := exec.LookPath("unshare"); err != nil {
 		t.Skip("unshare not available")
 	}
