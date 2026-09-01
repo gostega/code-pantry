@@ -236,7 +236,7 @@ func TestDevicesPrintsBandsAsCharacters(t *testing.T) {
 	out := b.String()
 
 	for _, want := range []string{"█", "▓", "▒", "·", "waiting on you", "← 2 never reviewed",
-		"outside the pantry", "1 item here exists on no other medium",
+		"outside the pantry", "1 item here exists on no other media",
 		"figures are last-known (2026-08-11), not current",
 		"never measured — attach it once to learn its shape"} {
 		if !strings.Contains(out, want) {

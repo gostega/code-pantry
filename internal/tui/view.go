@@ -318,7 +318,7 @@ func (m Model) spaceLegend(d app.DeviceSpace) string {
 		if d.SoleItems == 1 {
 			verb = "EXISTS"
 		}
-		b.WriteString(styAlarm.Render(fmt.Sprintf("  ! %s HERE %s ON NO OTHER MEDIUM (%s)",
+		b.WriteString(styAlarm.Render(fmt.Sprintf("  ! %s HERE %s ON NO OTHER MEDIA (%s)",
 			countOf(d.SoleItems, "ITEM"), verb, bytesOf(d.SoleBytes))) + "\n")
 	}
 	if d.OverdueVerify > 0 {

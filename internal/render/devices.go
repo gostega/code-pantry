@@ -102,7 +102,7 @@ func Devices(w io.Writer, rows []DeviceRow) {
 			if d.SoleItems == 1 {
 				verb = "exists"
 			}
-			fmt.Fprintf(w, "\n   ! %d %s here %s on no other medium (%s)\n",
+			fmt.Fprintf(w, "\n   ! %d %s here %s on no other media (%s)\n",
 				d.SoleItems, plural(int(d.SoleItems)), verb, model.Bytes(d.SoleBytes))
 		}
 		if d.OverdueVerify > 0 {
