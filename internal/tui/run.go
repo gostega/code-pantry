@@ -44,6 +44,53 @@ func Run(p *app.Pantry, version string) error {
 	return err
 }
 
+// RunReview starts the TUI on the Review screen — the promote loop with the
+// walking already done for you. Same refusal without a terminal.
+func RunReview(p *app.Pantry, version string) error {
+	if !Interactive() {
+		return ErrNotInteractive
+	}
+	m := New(p, version)
+	m.view = viewReview
+	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
+	return err
+}
+
+// Fragments is `review` with no terminal: every unreviewed discovery,
+// largest first, each with its ready-to-paste YAML fragment. Printing instead
+// of hanging is ADR-0010's rule; printing the FRAGMENTS rather than a count
+// is what makes the fallback a review you can actually do — over ssh with a
+// dumb pipe, or into a file to work through later.
+//
+// It writes nothing anywhere: the fragments go to w, and inventory.yaml is
+// yours to edit (ADR-0003).
+func Fragments(w io.Writer, p *app.Pantry) error {
+	pending, err := p.Pending()
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		fmt.Fprintln(w, "Nothing unreviewed. Every commitment of disk space has been ruled on.")
+		return nil
+	}
+	fmt.Fprintf(w, "%d unreviewed discover%s, largest first. Each block below is ready to\n",
+		len(pending), pluralIES(len(pending)))
+	fmt.Fprintln(w, "paste into inventory.yaml under `assets:` — code-pantry does not write")
+	fmt.Fprintln(w, "that file. The recoverability line is the one that matters.")
+	for _, pd := range pending {
+		fmt.Fprintf(w, "\n# %s — %s on %s\n", pd.Path, bytesOf(pd.SizeBytes), pd.TargetID)
+		fmt.Fprint(w, p.AdoptFragment(pd))
+	}
+	return nil
+}
+
+func pluralIES(n int) string {
+	if n == 1 {
+		return "y"
+	}
+	return "ies"
+}
+
 // ErrNotInteractive means there is no terminal to draw on. It is a normal
 // answer, not a failure: the caller prints the non-interactive equivalent.
 var ErrNotInteractive = errNotInteractive{}

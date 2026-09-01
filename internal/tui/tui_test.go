@@ -458,3 +458,109 @@ func TestTheMagicWordsAnswerQuietly(t *testing.T) {
 		t.Error("a magic word must not start real work")
 	}
 }
+
+// TASK-2 AC #5: the snooze period is configuration, not a constant — and
+// however long it is, it never marks anything ignored.
+func TestSnoozePeriodIsConfigurable(t *testing.T) {
+	p, base := testPantry(t)
+	dir := filepath.Join(base, "assets", "later")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "x.bin"), make([]byte, 1<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	p.Settings.Review.SnoozeDays = 7
+
+	m := loaded(t, p)
+	if !strings.Contains(m.View(), "") { // render sanity
+		t.Fatal("unreachable")
+	}
+	m = press(t, m, "3", "z")
+	if m.lastErr != nil {
+		t.Fatalf("snooze failed: %v", m.lastErr)
+	}
+	if !strings.Contains(m.lastMsg, "7 days") {
+		t.Errorf("the snooze should honour the configured period, got %q", m.lastMsg)
+	}
+	counts, err := p.ReviewCounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.Snoozed != 1 || counts.Ignored != 0 {
+		t.Errorf("a configured snooze is still a snooze, got %+v", counts)
+	}
+}
+
+// TASK-2 AC #1 (walking largest-first) and the V verdict-support view: the
+// metadata modal shows everything the ledger knows, and decides nothing.
+func TestViewMetadataShowsTheDiscovery(t *testing.T) {
+	p, base := testPantry(t)
+	dir := filepath.Join(base, "assets", "mystery")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "blob.bin"), make([]byte, 1<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Scan(); err != nil {
+		t.Fatal(err)
+	}
+
+	m := loaded(t, p)
+	m = press(t, m, "3", "v")
+	if !m.inspecting {
+		t.Fatal("v should open the metadata view")
+	}
+	got := m.View()
+	for _, want := range []string{"DISCOVERY —", "PATH", "SIZE", "SHA256", "MEDIUM", "FIRST SEEN"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the metadata view should carry %q", want)
+		}
+	}
+	m = press(t, m, "esc")
+	if m.inspecting {
+		t.Error("esc should close the metadata view")
+	}
+	if len(m.pending) == 0 {
+		t.Error("viewing metadata must decide nothing")
+	}
+}
+
+// TASK-2 AC #6: with no terminal, review prints the fragments largest-first
+// rather than hanging — a review you can do over a dumb pipe.
+func TestReviewWithoutATerminalPrintsFragments(t *testing.T) {
+	p, base := testPantry(t)
+	for name, size := range map[string]int{"small": 1 << 20, "large": 4 << 20} {
+		dir := filepath.Join(base, "assets", name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name+".bin"), make([]byte, size), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := p.Scan(); err != nil {
+		t.Fatal(err)
+	}
+
+	if RunReview(p, "v0-test") != ErrNotInteractive {
+		t.Fatal("review must refuse to draw with no terminal, so the caller can fall back")
+	}
+	var b bytes.Buffer
+	if err := Fragments(&b, p); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{"cid:", "recoverability:", "does not write"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the printed review should carry %q:\n%s", want, out)
+		}
+	}
+	if li, si := strings.Index(out, "large"), strings.Index(out, "small"); li < 0 || si < 0 || li > si {
+		t.Errorf("fragments must print largest first (large at %d, small at %d)", li, si)
+	}
+}

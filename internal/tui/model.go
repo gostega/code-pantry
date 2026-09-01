@@ -62,6 +62,7 @@ type Model struct {
 	adopting   string // the YAML fragment being shown, empty when not
 	ignoring   bool
 	ignoreText string
+	inspecting bool // the metadata modal for the selected discovery
 
 	// Media interaction state: the attach preview for one medium (TASK-29).
 	preview    *app.Preview
@@ -292,6 +293,13 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if m.inspecting {
+		switch k.String() {
+		case "esc", "enter", "q", "v":
+			m.inspecting = false
+		}
+		return m, nil
+	}
 	if m.cmdMode {
 		switch k.String() {
 		case "esc":
@@ -428,12 +436,19 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "z":
 		if m.view == viewReview {
 			if pd, ok := m.currentPending(); ok {
-				if err := m.p.SnoozeFor(pd.CID, 30*24*time.Hour); err != nil {
+				days := m.snoozeDays()
+				if err := m.p.SnoozeFor(pd.CID, time.Duration(days)*24*time.Hour); err != nil {
 					m.lastErr = err
 					return m, nil
 				}
-				m.lastMsg = "snoozed " + pd.Name + " for 30 days"
+				m.lastMsg = fmt.Sprintf("snoozed %s for %d days", pd.Name, days)
 				return m, m.reload()
+			}
+		}
+	case "v":
+		if m.view == viewReview {
+			if _, ok := m.currentPending(); ok {
+				m.inspecting = true
 			}
 		}
 	}
@@ -488,6 +503,14 @@ func (m *Model) runCommand(text string) tea.Cmd {
 	// RT-11's voice for this, which said everything in one character.
 	m.lastErr = fmt.Errorf("?%s IS NOT A COMMAND — TRY HELP", strings.ToUpper(text))
 	return nil
+}
+
+// snoozeDays is the configured "not now" period — settings, defaulted to 30.
+func (m Model) snoozeDays() int {
+	if d := m.p.Settings.Review.SnoozeDays; d > 0 {
+		return d
+	}
+	return 30
 }
 
 func (m Model) currentTarget() (app.TargetView, bool) {

@@ -39,6 +39,7 @@ Commands:
   sync         fetch or refresh what the inventory asks for
   list         one line per item
   discovered   unreviewed items found by the last scan
+  review       walk the unreviewed largest-first; prints fragments with no terminal
   targets      every medium the pantry spans, and which are attached
   devices      each medium's space, banded by how replaceable its contents are
   target add   make a medium part of the pantry (writes its marker)
@@ -212,6 +213,17 @@ func run() error {
 		return cmdList(p)
 	case "discovered":
 		return cmdDiscovered(p)
+	case "review":
+		// The promote loop (ADR-0003): interactive when there is a terminal,
+		// and the same fragments printed when there is not — a run under a
+		// timer or a pipe must complete, never hang (ADR-0010).
+		if err := tui.RunReview(p, version); err != nil {
+			if err != tui.ErrNotInteractive {
+				return err
+			}
+			return tui.Fragments(os.Stdout, p)
+		}
+		return p.Flush()
 	case "drift":
 		render.Drift(os.Stdout, p.Drift)
 		return nil

@@ -37,6 +37,7 @@ type Settings struct {
 	Audit     AuditSettings     `yaml:"audit"`
 	Placement PlacementSettings `yaml:"placement"`
 	Scan      ScanSettings      `yaml:"scan"`
+	Review    ReviewSettings    `yaml:"review"`
 
 	// active is the name of the pantry Select chose. Empty means the
 	// single-pantry shorthand was used and there is no name to report.
@@ -91,6 +92,13 @@ type ScanSettings struct {
 	MinSizeBytes int64 `yaml:"min_size_bytes"`
 }
 
+// ReviewSettings tunes the promote loop (ADR-0003's reviewing half).
+type ReviewSettings struct {
+	// SnoozeDays is how long "not now" lasts. It is a period, not a policy:
+	// however long it is, a snooze never marks anything ignored.
+	SnoozeDays int `yaml:"snooze_days"`
+}
+
 // Defaults returns the settings a fresh install runs with.
 func Defaults() Settings {
 	return Settings{
@@ -104,6 +112,7 @@ func Defaults() Settings {
 			HashLimitBytes: 2 << 30, // 2 GiB
 			MinSizeBytes:   4 << 10, // 4 KiB
 		},
+		Review: ReviewSettings{SnoozeDays: 30},
 	}
 }
 
@@ -123,6 +132,9 @@ func (s *Settings) applyDefaults() {
 	}
 	if s.Scan.HashLimitBytes == 0 {
 		s.Scan.HashLimitBytes = d.Scan.HashLimitBytes
+	}
+	if s.Review.SnoozeDays == 0 {
+		s.Review.SnoozeDays = d.Review.SnoozeDays
 	}
 	if s.Scan.MinSizeBytes == 0 {
 		s.Scan.MinSizeBytes = d.Scan.MinSizeBytes

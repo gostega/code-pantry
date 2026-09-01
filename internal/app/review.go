@@ -18,6 +18,11 @@ type Pending struct {
 	SizeBytes int64
 	SHA256    string
 	TargetID  string
+
+	// FirstSeen and LastSeen bound the question "how long has this been
+	// sitting here unruled-on" — which is half of deciding whether it matters.
+	FirstSeen time.Time
+	LastSeen  time.Time
 }
 
 // Pending returns unreviewed discoveries, largest first.
@@ -48,7 +53,8 @@ func (p *Pantry) Pending() ([]Pending, error) {
 		if rev, ok := reviews[r.CID]; ok && rev.Snoozed(now) {
 			continue
 		}
-		pd := Pending{CID: r.CID, Name: r.Name, SizeBytes: r.Size()}
+		pd := Pending{CID: r.CID, Name: r.Name, SizeBytes: r.Size(),
+			FirstSeen: r.FirstSeen, LastSeen: r.LastSeen}
 		if len(r.Copies) > 0 {
 			pd.Path = r.Copies[0].Path
 			pd.SHA256 = r.Copies[0].SHA256

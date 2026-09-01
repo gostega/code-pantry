@@ -27,6 +27,8 @@ func (m Model) View() string {
 		b.WriteString(m.adoptView())
 	case m.ignoring:
 		b.WriteString(m.ignoreView())
+	case m.inspecting:
+		b.WriteString(m.inspectView())
 	case m.preview != nil:
 		b.WriteString(m.previewView())
 	default:
@@ -124,7 +126,7 @@ func (m Model) footer() string {
 		keys = "1-4 SCREEN · ↑↓ · S/Y/R/E ACTIONS · : COMMAND · Q QUIT"
 	}
 	switch {
-	case m.adopting != "" || m.preview != nil:
+	case m.adopting != "" || m.preview != nil || m.inspecting:
 		keys = "ESC BACK"
 	case m.ignoring:
 		keys = "⏎ SAVE · ESC CANCEL"
@@ -133,7 +135,7 @@ func (m Model) footer() string {
 	case m.view == viewMedia && len(m.targets) > 0:
 		keys = "⏎ PREVIEW ATTACH · " + keys
 	case m.view == viewReview && len(m.pending) > 0:
-		keys = "A ADOPT · I IGNORE · Z SNOOZE 30D · " + keys
+		keys = fmt.Sprintf("A ADOPT · I IGNORE · Z SNOOZE %dD · V VIEW · ", m.snoozeDays()) + keys
 	}
 	lines = append(lines, styMuted.Render(keys))
 	return strings.Join(lines, "\n")
@@ -521,6 +523,46 @@ func (m Model) adoptView() string {
 		"",
 		styMuted.Render("esc to go back"),
 	)
+	return styBox.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+}
+
+// inspectView is V on a discovery: everything the ledger knows about it, so
+// the verdict can be reached without leaving the loop. Display only — the
+// verdicts stay on their own keys.
+func (m Model) inspectView() string {
+	pd, ok := m.currentPending()
+	if !ok {
+		return styMuted.Render("  nothing selected")
+	}
+	row := func(label, value string) string {
+		return styMuted.Render(fmt.Sprintf("  %-12s", label)) + styRow.Render(value)
+	}
+	sha := pd.SHA256
+	if sha == "" {
+		sha = "not hashed — over the scan limit; verify --deep will read it"
+	}
+	first := "unknown"
+	if !pd.FirstSeen.IsZero() {
+		first = pd.FirstSeen.Format("2006-01-02")
+	}
+	last := "unknown"
+	if !pd.LastSeen.IsZero() {
+		last = pd.LastSeen.Format("2006-01-02")
+	}
+	lines := []string{
+		styTitle.Render("DISCOVERY — " + pd.Name),
+		"",
+		row("PATH", pd.Path),
+		row("SIZE", bytesOf(pd.SizeBytes)),
+		row("SHA256", sha),
+		row("MEDIUM", pd.TargetID),
+		row("FIRST SEEN", first),
+		row("LAST SEEN", last),
+		"",
+		styMuted.Render("Nothing has been decided about this. The verdicts are the same keys as"),
+		styMuted.Render("the list: a adopt (a fragment to paste, never a write) · i ignore, with"),
+		styMuted.Render("a reason · z snooze. esc to go back."),
+	}
 	return styBox.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
 }
 
