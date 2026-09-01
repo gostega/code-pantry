@@ -14,6 +14,14 @@ Everything below is what v0.1.0 will contain. `v0.1.0-rc1` (2026-08-25) was cut
 from part of it; it is a tag, not a release.
 
 ### Added
+- **`review` — the promote loop as a command.** On a terminal it opens the
+  interactive Review screen directly: unreviewed discoveries largest-first,
+  <code>a</code> adopt (a fragment to paste, never a write), <code>i</code>
+  ignore with a required reason, <code>z</code> snooze for a configurable
+  period (`review.snooze_days` in settings, default 30), and <code>v</code>
+  to see everything the ledger knows about the selected discovery. Through a
+  pipe or under a timer it prints every ready-to-paste fragment instead —
+  a review you can do over ssh and a dumb pipe.
 - **The terminal view wears its phosphor.** P1 green on glass, block capitals,
   a clock in the masthead so a screen can be quoted with a time on it, `READY.`
   when the machine is idle, and a sign-off when it halts. The look TASK-31
