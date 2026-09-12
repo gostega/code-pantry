@@ -26,7 +26,17 @@ Meta-work lives in the private notes under [private notes], per house convention
   found sensible — and adopted only where the grilling log says they were
   adopted. ADR-0002, ADR-0003 and ADR-0005 came out of those two.
 
-All four moved out of the repo on 2026-08-29 by the test in house conventions §2:
+- **`Gotchas/Gotchas and Blind Spots - code-pantry.md`** — what a reasonable
+  person assumes about this app and is wrong about, written down as it bites.
+  Opened 2026-09-12.
+- **`Inbox/`** — reports sibling apps have raised against code-pantry. Three so
+  far, all triaged. Find untriaged ones with
+  `grep -rl '^status: open'` over that directory.
+- **`backlog/`** — the task backlog itself, since 2026-09-12. `<repo>/backlog`
+  is a committed symlink to it, so every `backlog` command still runs from the
+  repo root.
+
+The first four moved out of the repo on 2026-08-29 by the test in house conventions §2:
 would a fresh agent need this open to write the next commit? No — what still
 binds from them is in `spec.md` and the ADRs, which is where a build session
 reads. Cite them by their private notes path if you need to; do not copy them back.
@@ -180,8 +190,28 @@ is an armed hard mirror.
   `/project-init` entirely — don't debug it, don't retry it."* Its constituent
   steps were run directly via the recipe that note documents as having worked.
   `.specify/` is created separately for `/sdd`.
+- **Bare AIIDs in task files, until the slug exists.** house conventions §2 wants
+  a cross-repo blocker written qualified — `CODEPANTRY:AIID11`, never a bare
+  `AIID11`. The qualified form cannot resolve yet: SimpleMeeting prod is v0.6.0
+  and its series carry no slug, so writing it down today would produce a
+  citation nothing can look up. TASK-36 holds the adoption, gated on the seam
+  reaching prod, and says to confirm each mapping through the record's
+  `raisedIn` before rewriting any ref. The reasoning is in the private notes inbox
+  report *"your AIID citations do not resolve"* (2026-08-30, refused on its
+  central claim: the citations resolve on prod, the verifier read dev).
+- **Three commits carry `Changelog:` trailers git never parsed.** `f375cc2`,
+  `f7f6fc2` and `911a3eb` put the trailer block a blank line above
+  `Co-Authored-By`, which house conventions §6 warns about — git reads only the
+  last paragraph, so `make changelog` cannot see them. Their material was
+  written into `CHANGELOG.md` by hand and is present under Added and Fixed, so
+  nothing is lost. The messages are **not** being rewritten: all three are on
+  `origin/main`, and a history rewrite to recover lines already transcribed
+  would cost a force-push. `make changelog` warns about them on every run, and
+  the audit row clears by itself when v0.1.0 is promoted and the range moves
+  past them.
 - **Nothing else.** code-pantry is a full suite citizen: dev port 8438, version
-  stamp, `make dev-publish`, changelog, milestones.
+  stamp, `make dev-publish`, changelog, milestones, and (since 2026-09-12) its
+  backlog in the private notes behind a committed symlink.
 
 ## Why not headless
 
