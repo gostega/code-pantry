@@ -74,8 +74,8 @@ tool lie on the day it matters.
   static — this is a survival tool. See `docs/adr/0002`.
 - Version stamped at build time from `git describe --tags` via `ldflags -X`.
   **Never a literal in source.**
-- Commit locally, one commit per task, the moment it lands — including backlog
-  files. **Never push without asking.**
+- Commit one commit per task, the moment it lands — including backlog
+  files. Commits and pushes follow the suite working conventions.
 - Scoped commit subjects (`ledger: …`, `scan: …`), and a `Changelog:` trailer on
   anything a user would notice. See `CHANGELOG.md`.
 - New work carries tests. The bar is "the risky logic is covered".
