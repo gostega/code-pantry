@@ -126,3 +126,5 @@ Do not edit Backlog task, draft, document, decision, or milestone markdown files
 
 </CRITICAL_INSTRUCTION>
 <!-- BACKLOG.MD GUIDELINES END -->
+
+**Cloud sessions:** `backlog/` links into the notes private notes, which a cloud session has as a read-only slice or not at all. Skip the Backlog.md workflow above. Where the link resolves, read tasks for context, but do not create or edit them. Track the work as GitHub issues and the PR.
