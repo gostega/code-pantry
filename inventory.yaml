@@ -1,5 +1,9 @@
 # code-pantry inventory — the hand-maintained list.
 #
+# This is the author's own pantry, kept here as a full worked example. To start
+# your own, copy examples/inventory.yaml instead: syncing this one would fetch
+# the author's shelf, ISOs included.
+#
 # THIS FILE IS YOURS. code-pantry never writes it (docs/adr/0003). It is the
 # strategic decision record: what you decided is important, and why. The prose in
 # the `notes:` fields is the most valuable thing here — it is what a future you,
@@ -188,5 +192,4 @@ assets:
 
 # Deliberately NOT listed yet: the distro ISOs both of these exist to boot
 # (Debian, Proxmox, Alpine, SystemRescue, Clonezilla, memtest86+). They are the
-# bulk of the storage and belong in their own pass — see the original brief,
-# now at [private notes] History/initial-spec.md §5 in the private notes.
+# bulk of the storage and belong in their own pass.

@@ -14,16 +14,46 @@ replaceable it is.
 
 Boring and reliable on purpose. A pantry, not a sync daemon.
 
+## Get it
+
+- **A release binary**, no toolchain needed: static linux `amd64` and `arm64`
+  builds, with `SHA256SUMS`, on the
+  [Releases](https://github.com/gostega/code-pantry/releases) page. Every merge
+  to `main` publishes a pre-release; tagged versions are full releases.
+
+  ```bash
+  sha256sum -c --ignore-missing SHA256SUMS
+  install -m 755 code-pantry-linux-amd64 ~/.local/bin/code-pantry
+  code-pantry version
+  ```
+
+- **From source**, which needs **Go 1.25 or newer** and `make`:
+
+  ```bash
+  make build        # writes bin/code-pantry, stamped with its version
+  make install      # optional: ~/.local/bin, plus a copy kept in the pantry
+  ```
+
 ## Quick start
 
+code-pantry works from an **inventory you write**: the list of what you decided
+is worth keeping, and why. Start from the small example rather than the
+repository's own `inventory.yaml`, which is the author's pantry: syncing it
+would fetch their shelf, ISOs included.
+
 ```bash
-make build
-./bin/code-pantry init                 # create the pantry root
-./bin/code-pantry sync                 # fetch what the inventory asks for
-./bin/code-pantry scan                 # find unknown commitments of disk space
-./bin/code-pantry status               # what is on the shelf, and what needs deciding
-./bin/code-pantry export               # write the self-contained static index
+mkdir -p /srv/pantry
+cp examples/inventory.yaml /srv/pantry/inventory.yaml   # then edit the roots and items
+cd /srv/pantry
+code-pantry init      # create the pantry root and its directories
+code-pantry sync      # fetch what your inventory asks for
+code-pantry scan      # find unknown commitments of disk space
+code-pantry status    # what is on the shelf, and what needs deciding
+code-pantry export    # write the self-contained static index
 ```
+
+`./inventory.yaml` is the default; `-inventory <path>` points anywhere else.
+The header of the repository's `inventory.yaml` documents every field.
 
 ## The two axes
 
@@ -71,7 +101,7 @@ reasons in it, and those reasons are the most valuable thing in the file.
 |---|---|---|
 | Terminal | `status`, `list` | The outage-day view |
 | Static HTML | `export --html` | **The survival surface** — one self-contained file, readable off the drive on a machine with no code-pantry binary |
-| Web UI | `serve` *(M4)* | The everyday browsable view, on the LAN |
+| Web UI | `serve` | The everyday browsable view, on the LAN — **not built yet** |
 
 ## Where things are
 
@@ -80,14 +110,27 @@ reasons in it, and those reasons are the most valuable thing in the file.
 | What it is for | `spec.md` |
 | Why it is built this way | `docs/design.md` |
 | Decisions a fresh agent would relitigate | `docs/adr/` |
-| What is left to do | `backlog milestone list` |
-| What the maintainer actually said | [private notes] Log - code-pantry.md` |
+| What is left to do | [GitHub issues](https://github.com/gostega/code-pantry/issues) |
 
 ## Status
 
-**M1 works end to end.** `init`, `sync` (git mirrors), `scan`, `status`, `list`,
-`drift`, `discovered`, `export`.
+`code-pantry --help` lists every command in the build you have. What works:
 
-Not yet: the raw driver, the `review` loop, media targets and replication, the
-claim audit, `pressure-plan`, and the served UI. `backlog milestone list` has
-the real state.
+- **The shelf:** `init`, `sync` (git mirrors, and downloaded files checked
+  against a declared checksum), `scan`, `status`, `list`, `drift`,
+  `discovered`, `review`, `verify`, `export`, and the interactive view you get
+  by running `code-pantry` with no arguments.
+- **Media:** `target add` arms a drive (it writes the drive's marker),
+  `targets` and `devices` show every drive and its space, and `replicate`
+  writes the ledger snapshot (`ledger.yaml`, `index.html`, `README.txt`) onto
+  attached drives.
+
+**Nothing copies your items onto a drive yet.** `place` only plans: it says
+what *would* go on each drive and why, and copies nothing, with or without
+`-dry-run`. Until that is built, copy the planned paths yourself (for example
+`rsync -aR` from the shelf), then run `scan` and `replicate` so the ledger and
+the drive's catalogue record what is really there. Running `place` and
+`replicate` alone refreshes the catalogue on a drive, not its contents.
+
+Not built yet: carrying out a `place` plan, the claim audit, `pressure-plan`,
+and the served web UI.
