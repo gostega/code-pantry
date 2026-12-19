@@ -86,6 +86,21 @@ func TestLoadInventoryReadsTheRealRepoFile(t *testing.T) {
 	}
 }
 
+// The example the README's quick start copies must load and validate, or the
+// first thing a new user does fails.
+func TestTheExampleInventoryLoads(t *testing.T) {
+	inv, err := LoadInventory(filepath.Join("..", "..", "examples", "inventory.yaml"))
+	if err != nil {
+		t.Fatalf("examples/inventory.yaml does not load: %v", err)
+	}
+	if len(inv.Items()) < 2 {
+		t.Fatalf("expected a git item and a raw item, got %d items", len(inv.Items()))
+	}
+	for _, e := range inv.Validate() {
+		t.Errorf("examples/inventory.yaml does not validate: %v", e)
+	}
+}
+
 func TestUnknownFieldIsAnError(t *testing.T) {
 	// A typo'd key in the file that decides what survives a disk squeeze must
 	// not be silently discarded.

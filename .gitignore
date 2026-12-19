@@ -12,3 +12,7 @@
 # [private notes] History/thoughts/ — this line is a guard so they do
 # not drift back in, not a record that they are missing.
 thoughts/
+
+# Local agent files: settings and private pointers that are this machine's,
+# not the repository's.
+/.claude/

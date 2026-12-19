@@ -46,9 +46,11 @@ Commands:
   target show  what a medium says about itself
   drift        uses of superseded field names in inventory.yaml
   export       write the self-contained static index
-  place        what would be copied to each medium, and why
+  place        what would be copied to each medium, and why — a plan only:
+               nothing copies items onto a medium yet
   verify       re-read what is on the shelf and check it against the ledger
-  replicate    write the ledger snapshot onto attached media
+  replicate    write the ledger snapshot onto attached media (the catalogue,
+               not the items)
   version      print the version
 
 Flags:

@@ -1,0 +1,55 @@
+# A starting inventory. Copy it somewhere of your own, change the roots and the
+# items, and point code-pantry at it:
+#
+#     cp examples/inventory.yaml /srv/pantry/inventory.yaml
+#     code-pantry -inventory /srv/pantry/inventory.yaml init
+#
+# This file is yours from then on: code-pantry reads it and never writes it.
+# The two classifications, and every other field, are explained in the header
+# of the repository's own inventory.yaml, which is a full worked example of one
+# person's pantry. Don't sync that one unless you want their shelf.
+#
+# Items need no `cid:` here: one is assigned the first time the item is seen,
+# and kept in the ledger from then on.
+
+storage:
+  roots:
+    source:          /srv/pantry/source
+    assets:          /srv/pantry/assets
+    critical_assets: /srv/pantry/critical-assets
+    manifests:       /srv/pantry/manifests
+
+repos:
+
+  # A git repository, kept as a bare mirror and refreshed by `sync`.
+  - name: ventoy
+    kind: source
+    driver: git
+    source:
+      url: https://github.com/ventoy/Ventoy.git
+    group: boot-media
+    storage_class: source
+    priority: high
+    bootstrap_role: essential
+    recoverability: source_available_but_not_verified
+    notes: >
+      Why you keep it, for whoever reads this in a hurry. Here: it turns a USB
+      stick into a menu of every ISO on it.
+
+assets:
+
+  # A downloaded file: the newest GitHub release asset matching the pattern.
+  - name: ventoy-linux-tarball
+    kind: release
+    driver: raw
+    source_repo: ventoy
+    source:
+      url: https://github.com/ventoy/Ventoy/releases/latest
+      file_pattern: "ventoy-*-linux.tar.gz"
+    storage_class: critical_assets
+    priority: critical
+    bootstrap_role: essential
+    recoverability: not_recoverable_offline
+    notes: >
+      The usable build. The source above has prebuilt parts and needs
+      toolchains this pantry does not hold, so this is the copy that counts.
