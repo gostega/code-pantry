@@ -209,6 +209,23 @@ is an armed hard mirror.
   would cost a force-push. `make changelog` warns about them on every run, and
   the audit row clears by itself when v0.1.0 is promoted and the range moves
   past them.
+  The same three will be missing from the generated notes of the first
+  release (release.yml builds them from trailers); `CHANGELOG.md` is the
+  complete record for v0.1.0.
+- **The release flow, without the release App.** house conventions §4 cuts an
+  rc on every merge to `main` that passes CI, and moving a repo onto that
+  flow normally means surfactor's `rc-tag.yml` plus the `twinvigil-release`
+  GitHub App: a tag pushed with `GITHUB_TOKEN` starts no workflow, and
+  surfactor's rc tag has to start its rc deploy. code-pantry deploys nothing,
+  so the job that names and pushes the rc tag (`scripts/next-rc.sh`) is the
+  same job that builds the static linux amd64/arm64 binaries and publishes the
+  pre-release (`.github/workflows/release.yml`), and `GITHUB_TOKEN` is enough.
+  A release (`vX.Y.Z`) is still tagged by a person or a session on the rc's
+  commit and pushed from outside CI, which does start the workflow. The maintainer,
+  2026-12-19: *"rc tags only being after merge to main … mainly what I want is
+  CI to auto build release binaries for linux on arm and amd64 at least."*
+  house conventions has no rule yet for release binaries of an app that
+  deploys nowhere; this is the first.
 - **Nothing else.** code-pantry is a full suite citizen: dev port 8438, version
   stamp, `make dev-publish`, changelog, milestones, and (since 2026-09-12) its
   backlog in the private notes behind a committed symlink.

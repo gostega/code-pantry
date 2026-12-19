@@ -1,0 +1,123 @@
+# Release binaries, built by CI and never by hand (house conventions §4, §6).
+#
+#   push to main      CI, then the next release candidate: scripts/next-rc.sh
+#                     names it (nothing for a commit already tagged), and the
+#                     tag, the static linux binaries and a GitHub pre-release
+#                     are made in this one job. So the newest rc is always
+#                     main, and an rc only ever exists after a merge.
+#   push of vX.Y.Z    a promotion: CI, then the same binaries and a GitHub
+#                     Release. The tag is pushed by a person or a session
+#                     ("promote rc"), on the commit of the rc being promoted.
+#
+# Why one job and no GitHub App, unlike surfactor's rc-tag.yml + rc.yml: a tag
+# pushed with GITHUB_TOKEN starts no workflow, so surfactor needs an App token
+# to make its rc tag trigger the next stage. Here there is no next stage — the
+# job that tags is the job that builds — so GITHUB_TOKEN is enough. The release
+# tag is pushed from outside CI, which does start this workflow. (docs/design.md)
+#
+# Binaries: linux amd64 and arm64, CGO_ENABLED=0 (ADR-0001: genuinely static, so
+# it runs on a rescue system), stamped with the tag (house conventions §1), with
+# SHA256SUMS beside them. The stamp is checked against the tag before anything
+# is published.
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+      - '!v*-rc*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false   # a release half-published is worse than a queued one
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the rc tag, and the GitHub Release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Load-bearing: git describe (the stamp) and next-rc.sh both need
+          # every tag, and a shallow clone has none, so the binary reads `dev`.
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.26.x' }
+
+      - name: Which tag
+        id: tag
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag=$(scripts/next-rc.sh "$GITHUB_SHA")
+          if [ -z "$tag" ]; then
+            echo "Nothing to tag: ${GITHUB_SHA:0:7} is tagged already, a release cut, or only a CHANGELOG change." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "prerelease=true" >> "$GITHUB_OUTPUT"
+
+      # Tagged locally first, so `make release` stamps the binaries with it.
+      - name: Tag the release candidate
+        if: steps.tag.outputs.tag != '' && steps.tag.outputs.prerelease == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "$TAG: main after $(git log -1 --format=%s "$GITHUB_SHA")" "$GITHUB_SHA"
+
+      - name: Build the binaries
+        if: steps.tag.outputs.tag != ''
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          make release
+          for b in dist/code-pantry-linux-amd64 dist/code-pantry-linux-arm64; do
+            file "$b" | grep -q 'statically linked' || { echo "::error::$b is not static (ADR-0001)"; file "$b"; exit 1; }
+          done
+          stamped=$(./dist/code-pantry-linux-amd64 version | awk '{print $NF}')   # "code-pantry <version>"
+          [ "$stamped" = "$TAG" ] || { echo "::error::the binary is stamped '$stamped', not '$TAG'"; exit 1; }
+          (cd dist && sha256sum code-pantry-linux-amd64 code-pantry-linux-arm64 > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Notes from commit trailers
+        if: steps.tag.outputs.tag != ''
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          scripts/changelog.sh "$TAG" > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      # The rc tag is pushed only now that the binaries exist and carry it, so a
+      # failed build leaves no rc behind. Re-running is safe: an existing
+      # Release has its assets replaced.
+      - name: Publish
+        if: steps.tag.outputs.tag != ''
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          PRERELEASE: ${{ steps.tag.outputs.prerelease }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "$PRERELEASE" = true ] && git push origin "refs/tags/$TAG"
+          assets=(dist/code-pantry-linux-amd64 dist/code-pantry-linux-arm64 dist/SHA256SUMS)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber "${assets[@]}"
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            flag=; [ "$PRERELEASE" = true ] && flag=--prerelease
+            gh release create "$TAG" $flag --verify-tag --title "$TAG" --notes-file notes.md "${assets[@]}"
+          fi
+          echo "### Published \`$TAG\`" >> "$GITHUB_STEP_SUMMARY"

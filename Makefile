@@ -5,7 +5,7 @@ BOARD_PORT := 6438
 # untracked .go file would change the binary and leave the stamp claiming a
 # clean commit. That is the exact lie the stamp exists to prevent, so the
 # working tree is consulted too. Ignored paths (bin/, dist/) do not count.
-GIT_DESCRIBE := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+GIT_DESCRIBE := $(shell git describe --tags --match 'v*' --always --dirty 2>/dev/null || echo dev)
 GIT_UNCLEAN  := $(shell git status --porcelain 2>/dev/null | head -1)
 VERSION      := $(if $(GIT_UNCLEAN),$(patsubst %-dirty,%,$(GIT_DESCRIBE))-dirty,$(GIT_DESCRIBE))
 LDFLAGS    := -s -w -X main.version=$(VERSION)
@@ -133,5 +133,7 @@ backlog-publish:
 backlog-publish-stop:
 	@bash scripts/dev-publish.sh backlog-stop $(BOARD_PORT)
 
+# The changelog since the last release, from commit trailers (house conventions
+# §6). The same script writes the GitHub Release notes in CI (release.yml).
 changelog:
-	@bash $$HOME/.claude/skills/conventions-audit/helpers/changelog.sh
+	@bash scripts/changelog.sh

@@ -1,0 +1,16 @@
+# Paths that are release tooling: how code-pantry is built, tagged and
+# released, as opposed to what someone running it gets. One extended regex per
+# line, matched against a commit's changed paths; blank lines and # comments
+# are ignored.
+#
+# scripts/changelog.sh leaves out a commit that touches nothing but these,
+# even when it carries `Changelog:`: the release notes are for someone running
+# code-pantry, and a changed release workflow is no change they would notice.
+#
+# Keep it to tooling. Never list a user-visible file: not the version stamp,
+# not the installer, not the Makefile's install targets' behaviour (the
+# Makefile is listed because its release plumbing changes far more often).
+^\.github/
+^scripts/(changelog|next-rc)\.sh$
+^scripts/release-tooling\.paths$
+^(AGENTS|CHANGELOG)\.md$

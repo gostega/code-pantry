@@ -1,12 +1,18 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_call:   # release.yml runs these checks before it builds anything
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: { go-version: '1.25' }
+        # The compiler, not the floor: go.mod's go line (1.25, house conventions
+        # §4) is the oldest Go that may build this; 1.25 reached end of life on
+        # 2026-08-19, so builds and releases use the current one.
+        with: { go-version: '1.26.x' }
       - run: make vet
       # ADR-0001 — a cgo dependency would break the survival-binary guarantee.
       - run: make check-cgo
