@@ -366,7 +366,7 @@ type PlanShortfall struct {
 // going on my go-bag drive" is the question a placement plan exists to answer,
 // and a plan that cannot answer it is one nobody will trust enough to let run
 // unattended.
-func Plan(w io.Writer, wants []PlanRow, extras []PlanExtra, short []PlanShortfall, problems []string, dryRun bool) {
+func Plan(w io.Writer, wants []PlanRow, extras []PlanExtra, short []PlanShortfall, problems, notes []string, dryRun bool) {
 	var copyable []PlanRow
 	var waiting []PlanRow
 	for _, r := range wants {
@@ -388,17 +388,30 @@ func Plan(w io.Writer, wants []PlanRow, extras []PlanExtra, short []PlanShortfal
 		fmt.Fprintln(w)
 	}
 
-	if len(copyable) == 0 {
+	if len(notes) > 0 {
+		fmt.Fprintln(w, "NOTE")
+		for _, n := range notes {
+			fmt.Fprintln(w, "  ·", n)
+		}
+		fmt.Fprintln(w)
+	}
+
+	switch {
+	case len(copyable) == 0 && len(notes) > 0:
+		fmt.Fprintln(w, "Nothing to copy under the policies the attached media have now.")
+	case len(copyable) == 0:
 		fmt.Fprintln(w, "Nothing to copy: every attached medium already holds what its policy asks for.")
-	} else {
+	default:
 		var total int64
 		fmt.Fprintf(w, "WOULD COPY — %d item(s)\n\n", len(copyable))
 		for _, r := range copyable {
 			total += r.SizeBytes
 			fmt.Fprintf(w, "  → %-14s %-28s %9s   %s\n",
 				r.TargetID, truncate(r.Item, 28), Bytes(r.SizeBytes), r.Reason)
+			fmt.Fprintf(w, "      %s\n", r.RelPath)
 		}
-		fmt.Fprintf(w, "\n  %s in total\n", Bytes(total))
+		fmt.Fprintf(w, "\n  %s in total. Each path is from the pantry base, and goes at the same\n", Bytes(total))
+		fmt.Fprintln(w, "  path from the medium's root; `place -paths -id <medium>` lists them for rsync.")
 	}
 
 	if len(waiting) > 0 {
@@ -409,6 +422,7 @@ func Plan(w io.Writer, wants []PlanRow, extras []PlanExtra, short []PlanShortfal
 		for _, r := range waiting {
 			fmt.Fprintf(w, "  · %-14s %-28s %9s   %s\n",
 				r.TargetID, truncate(r.Item, 28), Bytes(r.SizeBytes), r.Reason)
+			fmt.Fprintf(w, "      %s\n", r.RelPath)
 		}
 	}
 

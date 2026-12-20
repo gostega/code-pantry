@@ -22,6 +22,19 @@ type SweepResult struct {
 	// Confirmed and Forgotten count presence rows written and removed.
 	Confirmed, Forgotten int
 	Errors               []error
+	// Media is one line per checked medium: how many inventoried items were
+	// found on it, and where it looked. A medium with copies in the wrong
+	// place must not read the same as a medium that is simply empty.
+	Media []MediumSweep
+}
+
+// MediumSweep is what one attached medium was found to hold.
+type MediumSweep struct {
+	ID   string
+	Root string
+	// Found is how many inventoried items are on it now; Looked is how many
+	// paths were checked.
+	Found, Looked int
 }
 
 // Sweep refreshes presence on every ONLINE target other than the pantry itself.
@@ -51,12 +64,31 @@ func (p *Pantry) Sweep() (SweepResult, error) {
 			continue
 		}
 		n, forgotten, errs := p.sweepOne(v.Marker.Root, v.ID, items)
+		out.Media = append(out.Media, MediumSweep{ID: v.ID, Root: v.Marker.Root, Found: n, Looked: looked(p, v.ID, items)})
 		out.Checked = append(out.Checked, v.ID)
 		out.Confirmed += n
 		out.Forgotten += forgotten
 		out.Errors = append(out.Errors, errs...)
 	}
 	return out, nil
+}
+
+// looked counts the paths sweepOne checks on a medium, for the report. It is
+// the same set sweepOne builds: what the ledger records there, plus every
+// inventoried item at its shelf path.
+func looked(p *Pantry, targetID string, items []model.Item) int {
+	seen := map[string]bool{}
+	if recorded, err := p.Store.PresenceOn(targetID); err == nil {
+		for _, pr := range recorded {
+			seen[pr.CID] = true
+		}
+	}
+	for _, it := range items {
+		if cid, ok := p.Store.FindByName(it.Name); ok {
+			seen[cid] = true
+		}
+	}
+	return len(seen)
 }
 
 func lastSeen(v TargetView) string {
@@ -67,7 +99,10 @@ func lastSeen(v TargetView) string {
 }
 
 // sweepOne checks one attached medium for the items the ledger believes are on
-// it, plus the items the inventory says belong there.
+// it, plus every inventoried item, each at its shelf path (Item.RelPath, the
+// path from the pantry base) taken from the medium's ROOT. A copy counts only
+// where `place -paths` puts it; one under a subfolder is not found, which is
+// why the scan report says where it looked.
 //
 // It does not walk the medium looking for surprises. Extras on a target are the
 // mirror policy's business, not presence's, and a full walk of every attached
