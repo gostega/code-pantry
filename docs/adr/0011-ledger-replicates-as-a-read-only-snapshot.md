@@ -1,8 +1,7 @@
 # 0011 — The ledger replicates to media as a read-only snapshot, never as a database
 
 ## Status
-Accepted — 2026-08-30 (The maintainer: *"agreed"*, SimpleMeeting `code-pantry` #1,
-agenda 4 — closing AIID06, AIID07 and AIID08)
+Accepted — 2026-08-30
 
 ## Context
 
@@ -128,4 +127,4 @@ this decision exists to prevent.
 - `docs/adr/0007` — the ITApp seam: ownership by field, never row sync
 - `AGENTS.md` principle 8 — the static export is the survival surface
 - `spec.md` §5 "Absent ≠ missing", §12 non-goals
-- `TASK-24` — the implementation, carrying AIID06, AIID07 and AIID08
+- `TASK-24` — the implementation

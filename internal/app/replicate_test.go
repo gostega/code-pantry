@@ -299,7 +299,7 @@ func firstLines(s string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-// AC #5 / AIID08, stated at every policy rather than only the dangerous one.
+// AC #5, stated at every policy rather than only the dangerous one.
 // Without this exemption a hard mirror deletes the manifests it has just
 // written, on every run, forever — and silently.
 func TestManifestsAreExemptFromPruningAtEveryPolicy(t *testing.T) {

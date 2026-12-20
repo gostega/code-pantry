@@ -67,7 +67,7 @@ func TestInstallPlacesOneBinaryAndUninstallTakesItBack(t *testing.T) {
 	}
 
 	// The installed binary must actually run, and must know its own version —
-	// the whole reason the stamp exists (house conventions §1).
+	// the whole reason the stamp exists.
 	ver, err := run(t, root, nil, bin, "version")
 	if err != nil {
 		t.Fatalf("the installed binary does not run: %v\n%s", err, ver)
@@ -122,7 +122,7 @@ func TestInstallRefusesADirtyTreeUnlessForced(t *testing.T) {
 	}
 }
 
-// The staging half of AIID11, approved by the maintainer on 2026-08-30. The pantry holds
+// The staging half of `make install`, decided 2026-08-30. The pantry holds
 // its own reader, because a bootstrap drive should carry the register AND the
 // means to propagate it again.
 func TestInstallStagesTheBinaryIntoThePantry(t *testing.T) {

@@ -2,7 +2,7 @@
 # changelog.sh [<rev>] [--heading <text>]: the changelog for <rev> (default
 # HEAD), generated from commit trailers since the last release. CI builds a
 # pre-release's and a release's notes with it, so nobody compiles release
-# notes by hand (house conventions §6; adapted from surfactor's changelog.sh).
+# notes by hand.
 # It lives in the repo because CI cannot depend on anyone's home directory.
 #
 #   scripts/changelog.sh v0.2.0-rc1                        an rc's notes

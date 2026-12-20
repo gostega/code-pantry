@@ -340,7 +340,7 @@ func TestOfflineMediumProducesNoDeficit(t *testing.T) {
 	}
 }
 
-// AIID08 / ADR-0011: manifests/ is never a removal candidate, at any policy.
+// ADR-0011: manifests/ is never a removal candidate, at any policy.
 // Without this a hard mirror deletes the manifests it has just written.
 func TestManifestsAreNeverAnExtra(t *testing.T) {
 	p, _ := placePantry(t)

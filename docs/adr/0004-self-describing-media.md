@@ -1,7 +1,7 @@
 # 0004 — Media describe themselves; unmarked media are refused
 
 ## Status
-Accepted — 2026-08-25 (The maintainer, grilling Q3/Q5/Q6)
+Accepted — 2026-08-25
 
 ## Context
 The pantry does not live on a disk. It lives across a set of media — the 2 TB

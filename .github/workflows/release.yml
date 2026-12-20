@@ -1,4 +1,4 @@
-# Release binaries, built by CI and never by hand (house conventions §4, §6).
+# Release binaries, built by CI and never by hand.
 #
 #   push to main      CI, then the next release candidate: scripts/next-rc.sh
 #                     names it (nothing for a commit already tagged), and the
@@ -9,14 +9,13 @@
 #                     Release. The tag is pushed by a person or a session
 #                     ("promote rc"), on the commit of the rc being promoted.
 #
-# Why one job and no GitHub App, unlike surfactor's rc-tag.yml + rc.yml: a tag
-# pushed with GITHUB_TOKEN starts no workflow, so surfactor needs an App token
-# to make its rc tag trigger the next stage. Here there is no next stage — the
-# job that tags is the job that builds — so GITHUB_TOKEN is enough. The release
-# tag is pushed from outside CI, which does start this workflow. (docs/design.md)
+# Why one job: a tag pushed with GITHUB_TOKEN starts no workflow, so a tag made
+# here could not trigger a second stage. There is no second stage — the job
+# that tags is the job that builds — so GITHUB_TOKEN is enough. The release tag
+# is pushed from outside CI, which does start this workflow. (docs/design.md)
 #
 # Binaries: linux amd64 and arm64, CGO_ENABLED=0 (ADR-0001: genuinely static, so
-# it runs on a rescue system), stamped with the tag (house conventions §1), with
+# it runs on a rescue system), stamped with the tag (never a literal in source), with
 # SHA256SUMS beside them. The stamp is checked against the tag before anything
 # is published.
 name: release

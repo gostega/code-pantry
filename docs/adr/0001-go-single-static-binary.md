@@ -19,7 +19,7 @@ not portable across glibc versions and will not run on a musl-based rescue
 environment. "Go produces static binaries" is only true if you keep cgo off.
 
 ## Decision
-Go, floor 1.25 (house conventions §4). Module `github.com/gostega/code-pantry`.
+Go, floor 1.25. Module `github.com/gostega/code-pantry`.
 
 `CGO_ENABLED=0` on every build path, enforced in the Makefile, not left to the
 environment. SQLite via **`modernc.org/sqlite`**, the pure-Go transpiled port,

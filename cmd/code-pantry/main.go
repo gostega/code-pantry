@@ -18,7 +18,7 @@ import (
 )
 
 // version is stamped at build time from `git describe --tags` via ldflags.
-// house conventions §1: never a literal in source. A build outside the release
+// Never a literal in source. A build outside the release
 // path reads "dev".
 var version = "dev"
 
@@ -166,7 +166,7 @@ func run() error {
 	//
 	// scan belongs here: it records discoveries in the ledger, and a scan whose
 	// findings evaporate is worse than no scan at all.
-	// Bare invocation opens the interactive view (AIID02, approved 2026-08-30).
+	// Bare invocation opens the interactive view (decided 2026-08-30, ADR-0010).
 	// It is treated as a writing command because the actions it can start —
 	// scan, sync, replicate, export — all write.
 	writes := map[string]bool{

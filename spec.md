@@ -1,8 +1,9 @@
 # code-pantry — product spec
 
-*Status: v1 spec, written 2026-08-25 from the Q1–Q14 grilling. Source of truth for
-what this app is. Decisions with rationale live in `docs/design.md`; architectural
-decisions in `docs/adr/`. The interview itself is in the [private notes] Log - code-pantry.md`.*
+*Status: v1 spec, written 2026-08-25 from a fourteen-question design interview
+(Q1–Q14, cited below by number). Source of truth for what this app is.
+Decisions with rationale live in `docs/design.md`; architectural decisions in
+`docs/adr/`.*
 
 ---
 
@@ -24,7 +25,7 @@ Boring and reliable on purpose. A pantry, not a sync daemon.
 
 ### The one-line framing
 
-> **code-pantry is the machine-facing equivalent of ubervent.** *(The maintainer, Q4)*
+> **code-pantry is the machine-facing equivalent of ubervent.** *(Q4)*
 
 ubervent inventories things in boxes, verified by a person scanning a QR code.
 code-pantry inventories bytes on media, verified by sha256, with no human in the
@@ -273,7 +274,7 @@ on the item's behalf. Choosing would mean the same item landing somewhere
 different each run as drives came and went — not something anyone could reason
 about on the day it mattered.
 
-### A count and a spread are two different things *(The maintainer, 2026-08-30)*
+### A count and a spread are two different things *(2026-08-30)*
 
 > A person might want 3 different *medium types* — paper, usb, CD. Another
 > person might just want 3 copies irrespective of medium (3x different usbs
@@ -468,16 +469,16 @@ It **prints a plan; it does not delete.** Execution is a separate, explicit act.
 
 ## 9. Surfaces
 
-**Three renderers over one ledger, plus one interactive surface** *(Q2)* —
-code-pantry is **not headless**, so house conventions §1 (version stamp) and §3
-(dev port, `make dev-publish`) both apply. Registry port **8438**; board twin
-**6438**.
+**Three renderers over one ledger, plus one interactive surface** *(Q2)*.
+code-pantry is **not headless**: every surface says which build it is (the
+version stamp), and `make dev-publish` serves a development build on port
+**8438**.
 
 | Surface | Command | Role |
 |---|---|---|
 | **Terminal** | `status`, `list`, `audit`, `pressure-plan` | The outage-day view. One-shot prints: readable over SSH, pipeable into `grep`. |
 | **Static HTML** | `export --html` | **The survival surface.** One self-contained file written next to the pantry, readable from the drive on a machine with no code-pantry binary at all. |
-| **Web UI** | `serve --addr :8438` | The everyday browsable view, on the LAN/tailnet. |
+| **Web UI** | `serve --addr :8438` | The everyday browsable view, on the LAN. |
 | **Interactive terminal** | bare `code-pantry`; `review`, `targets`, triage | Where a human **decides**. A bubbletea TUI — see ADR-0010. |
 
 The static index is the one that has to work when nothing else does. It is not a
@@ -570,7 +571,7 @@ building a sync engine:
 The two sides never write the same field, so there is no conflict resolution to
 design and no last-writer-wins rule to get wrong. `cid` is the correlation key.
 
-Per house conventions §4 the link is **optional and config-driven in both
+The link is **optional and config-driven in both
 directions. Neither app is ever a hard dependency of the other.** Dropping
 code-pantry must leave ITApp working, holding CIs that simply stop updating.
 
@@ -579,7 +580,7 @@ code-pantry must leave ITApp working, holding CIs that simply stop updating.
 ## 12. Non-goals
 
 - **Not a package mirror.** Package-*set* caching later; full distro mirroring never.
-- **Not a scheduler.** systemd timers do that. *(house conventions: the OS is better at it.)*
+- **Not a scheduler.** systemd timers do that; the OS is better at it.
 - **Not a backup tool.** restic/borg exist. code-pantry holds public artifacts you
   could in principle re-download — its job is knowing whether you actually could.
 - **Not a sync daemon.** It runs, does a thing, and exits.

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# dev-publish for code-pantry (house conventions §3).
+# dev-publish for code-pantry: serve a development build for testing.
 #
 # Until `serve` lands in M4, there is no long-running app to publish — so this
 # exports the static index from the pantry and serves that directory. It is the
-# honest thing to put on the tailnet right now: the static index IS the M1
+# honest thing to publish right now: the static index IS the M1
 # surface, and it is the one that has to work when nothing else does.
 set -euo pipefail
 

@@ -1,8 +1,7 @@
 # 0010 — The TUI is for deciding, never for executing
 
 ## Status
-Accepted — 2026-08-30 (The maintainer: *"loosely yes to everything."*, SimpleMeeting
-`code-pantry` #1, agenda 2 — closing AIID02 and AIID03)
+Accepted — 2026-08-30
 
 **Amended the same day**, before anything was built on it, after the maintainer read the
 first draft: *"I get where this is coming from but I also would like to execute

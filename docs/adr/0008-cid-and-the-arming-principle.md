@@ -1,7 +1,7 @@
 # 0008 — `cid` is forever; and confirmation happens at configure time
 
 ## Status
-Accepted — 2026-08-25 (The maintainer, grilling Q9 and Q12)
+Accepted — 2026-08-25
 
 ## Context
 Two decisions that look unrelated and are not: both are about moving a commitment

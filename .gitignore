@@ -1,5 +1,5 @@
 # Build output — the version stamp comes from git describe at build time
-# (house conventions §1), so a committed binary is always a stale claim about
+# so a committed binary is always a stale claim about
 # which build it is.
 /bin/
 /dist/
@@ -7,12 +7,11 @@
 # Local pantry scratch
 *.tmp
 
-# Working notes belong in the private notes, not here (house conventions §2). The two
-# that were in this directory now live at
-# [private notes] History/thoughts/ — this line is a guard so they do
-# not drift back in, not a record that they are missing.
+# Working notes are kept outside the repository.
 thoughts/
 
 # Local agent files: settings and private pointers that are this machine's,
-# not the repository's.
+# not the repository's. backlog/ is a local link to the maintainer's own task
+# notes; the work itself is tracked in GitHub issues.
 /.claude/
+/backlog

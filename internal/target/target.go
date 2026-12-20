@@ -51,7 +51,7 @@ const SchemaVersion = 1
 
 // Version is the code-pantry version stamped into markers this build writes, so
 // a marker can say what made it. Set from main at startup; "dev" for a build
-// outside the release path (house conventions §1 — never a literal in source).
+// outside the release path (never a literal in source).
 var Version = "dev"
 
 // SetVersion records the running build's version for markers written from here.

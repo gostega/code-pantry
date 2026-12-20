@@ -149,7 +149,7 @@ func TestHTMLIsSelfContained(t *testing.T) {
 }
 
 func TestHTMLNamesTheBuildThatWroteIt(t *testing.T) {
-	// house conventions §1. The static index is read off a drive with nothing
+	// The static index is read off a drive with nothing
 	// else plugged in, so the page itself is the only place the build can be
 	// named — there is no chrome, no terminal and no binary to ask.
 	SetVersion("v0.2.0-rc1")

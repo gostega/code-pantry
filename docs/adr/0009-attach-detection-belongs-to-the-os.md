@@ -1,8 +1,7 @@
 # 0009 — Attach detection belongs to the OS; the tool is what it calls
 
 ## Status
-Accepted — 2026-08-29 (The maintainer: *"yes to whatever you suggested for the device
-connection detection for the OS"*)
+Accepted — 2026-08-29
 
 Raised as a spec gap by the persona walkthrough on 2026-08-28, which found that
 `spec.md` §5 describes in detail *what* happens when an armed medium is attached
@@ -11,7 +10,7 @@ and never says *how the attach is noticed*.
 ## Context
 
 `spec.md` §5 gives every target a `mode`, and `mode: auto` means "on attach,
-satisfy policy unasked". The whole arming principle rests on it: The maintainer's
+satisfy policy unasked". The whole arming principle rests on it: the maintainer's
 scenario, quoted verbatim in the spec, is *"plug it in, have a progress bar come
 up 'mirroring…' and quickly remove it and get out"*.
 
