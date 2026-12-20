@@ -19,10 +19,12 @@ PREFIX  ?= $(HOME)/.local
 BINDIR  ?= $(PREFIX)/bin
 DESTDIR ?=
 
-# Where `install` stages a copy of the binary for the pantry to hold. The tool
-# exists to tell you what you have after a disaster, and it is no use if the
-# only copy of it lived on the machine that died.
-PANTRY  ?= /mnt/data/code-pantry
+# Where `install` stages a copy of the binary for the pantry to hold: the
+# pantry's base, e.g. make install PANTRY=/srv/pantry. The tool exists to tell
+# you what you have after a disaster, and it is no use if the only copy of it
+# lived on the machine that died. No default: a guessed path is how a copy
+# lands somewhere nobody looks, so unset means nothing is staged.
+PANTRY  ?=
 
 .PHONY: build test run release fmt vet clean check-cgo dev-publish dev-publish-stop \
         backlog-publish backlog-publish-stop changelog check-port \
@@ -96,7 +98,7 @@ stage:
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/$(APP)
 	@echo "removed $(DESTDIR)$(BINDIR)/$(APP)"
-	@echo "the staged copy under $(PANTRY) is left alone — it is pantry content"
+	@echo "any staged copy in the pantry is left alone — it is pantry content"
 
 # A SEPARATE target, and that separation is the point: installing the tool must
 # never quietly enrol the machine in a nightly sync. spec.md §12 keeps

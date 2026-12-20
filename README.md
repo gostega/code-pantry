@@ -31,7 +31,8 @@ Boring and reliable on purpose. A pantry, not a sync daemon.
 
   ```bash
   make build        # writes bin/code-pantry, stamped with its version
-  make install      # optional: ~/.local/bin, plus a copy kept in the pantry
+  make install      # optional: ~/.local/bin
+  make install PANTRY=/srv/pantry   # the same, plus a copy kept in that pantry
   ```
 
 ## Quick start
@@ -43,14 +44,20 @@ would fetch their shelf, ISOs included.
 
 ```bash
 mkdir -p /srv/pantry
-cp examples/inventory.yaml /srv/pantry/inventory.yaml   # then edit the roots and items
+cp examples/inventory.yaml /srv/pantry/inventory.yaml   # then edit the items
 cd /srv/pantry
-code-pantry init      # create the pantry root and its directories
+code-pantry -base /srv/pantry init   # create the pantry here, and remember where
 code-pantry sync      # fetch what your inventory asks for
 code-pantry scan      # find unknown commitments of disk space
 code-pantry status    # what is on the shelf, and what needs deciding
 code-pantry export    # write the self-contained static index
 ```
+
+**Where the pantry is** comes from `-base`, not from the inventory. `init`
+writes it into `~/.config/code-pantry/settings.yaml` (or the file `-config` or
+`$CODE_PANTRY_CONFIG` names), so later commands need no flag; `status` prints
+which settings file is in play. Without either, the base is
+`/mnt/data/code-pantry`.
 
 `./inventory.yaml` is the default; `-inventory <path>` points anywhere else.
 The header of the repository's `inventory.yaml` documents every field.

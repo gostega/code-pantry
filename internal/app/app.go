@@ -164,7 +164,17 @@ func Open(opts Options) (*Pantry, error) {
 
 	if opts.CreateDirs {
 		if err := os.MkdirAll(p.Roots.Manifests, 0o755); err != nil {
-			return nil, fmt.Errorf("creating manifests directory: %w", err)
+			// The base is the one thing a first run has to get right, and it
+			// does not come from the inventory: say where it did come from
+			// and how to change it, not only which mkdir failed.
+			from := string(configSource)
+			if opts.Base != "" {
+				from = "-base"
+			}
+			return nil, fmt.Errorf("creating manifests directory: %w\n"+
+				"        The pantry base is %s (from %s). Choose another with -base <dir>,\n"+
+				"        e.g. code-pantry -base /srv/pantry init, which also writes it into the settings file",
+				err, s.Base, from)
 		}
 	} else if _, err := os.Stat(p.Roots.Manifests); err != nil {
 		// Open the ledger in memory rather than refusing: status on a pantry

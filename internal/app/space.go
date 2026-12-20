@@ -63,8 +63,12 @@ type DeviceSpace struct {
 	SoleItems int
 	SoleBytes int64
 
-	// OverdueVerify counts copies here not verified in over six months —
-	// including never. A checksum with no date beside it is not evidence.
+	// NeverVerified counts copies here that `verify` has never checked, and
+	// OverdueVerify those it last checked over six months ago. Both are
+	// shown, separately: a checksum with no date beside it is not evidence,
+	// but "not verified in over 6 months" said of a pantry made this morning
+	// is untrue, and a status line that is untrue trains people to ignore it.
+	NeverVerified int
 	OverdueVerify int
 }
 
@@ -142,7 +146,10 @@ func (p *Pantry) Spaces() ([]DeviceSpace, error) {
 					d.SoleItems++
 					d.SoleBytes += c.SizeBytes
 				}
-				if c.VerifiedAt.IsZero() || now.Sub(c.VerifiedAt) > verifyOverdue {
+				switch {
+				case c.VerifiedAt.IsZero():
+					d.NeverVerified++
+				case now.Sub(c.VerifiedAt) > verifyOverdue:
 					d.OverdueVerify++
 				}
 			}

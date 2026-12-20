@@ -29,6 +29,7 @@ type DeviceRow struct {
 	OutsideBytes                     int64 // -1: unknowable
 
 	SoleItems, SoleBytes int64
+	NeverVerified        int64
 	OverdueVerify        int64
 }
 
@@ -105,8 +106,12 @@ func Devices(w io.Writer, rows []DeviceRow) {
 			fmt.Fprintf(w, "\n   ! %d %s here %s on no other media (%s)\n",
 				d.SoleItems, plural(int(d.SoleItems)), verb, model.Bytes(d.SoleBytes))
 		}
+		if d.NeverVerified > 0 {
+			fmt.Fprintf(w, "   ! %d %s never verified — code-pantry verify checks them\n",
+				d.NeverVerified, plural(int(d.NeverVerified)))
+		}
 		if d.OverdueVerify > 0 {
-			fmt.Fprintf(w, "   ! %d %s not verified in over 6 months\n",
+			fmt.Fprintf(w, "   ! %d %s last verified over 6 months ago\n",
 				d.OverdueVerify, plural(int(d.OverdueVerify)))
 		}
 		if !d.Online {
