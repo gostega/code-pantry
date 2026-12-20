@@ -75,6 +75,9 @@ type Plan struct {
 	// Problems are pins naming media nobody has configured, and similar. Loud,
 	// because a pin that silently does nothing is a copy you believe you have.
 	Problems []string
+	// Notes are attached media whose policy takes nothing, so that "nothing
+	// to copy" is not read as "this drive is complete".
+	Notes []string
 }
 
 // Deficits returns the wants that are not yet satisfied on media that are
@@ -137,6 +140,18 @@ func (p *Pantry) Plan() (Plan, error) {
 	rows, err := p.Store.Rows()
 	if err != nil {
 		return pl, err
+	}
+
+	for _, v := range views {
+		if v.ID == p.LocalTargetID || v.Marker == nil {
+			continue
+		}
+		if len(v.Marker.Accepts.Labels) == 0 && v.Marker.Accepts.Where == "" {
+			pl.Notes = append(pl.Notes, fmt.Sprintf(
+				"%s takes nothing by policy: it has no -accepts and no -where, so only items "+
+					"that pin it are planned for it. Set one with: code-pantry target set %s -where '…'",
+				v.ID, v.Marker.Root))
+		}
 	}
 
 	byCID := map[string]ledger.Row{}

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"strings"
@@ -81,6 +82,16 @@ func cmdTargetShow(p *app.Pantry, root string) error {
 	if m.Reserve != "" {
 		fmt.Printf("  reserve       %s\n", m.Reserve)
 	}
+	if len(m.Accepts.Labels) > 0 {
+		fmt.Printf("  accepts       %s\n", strings.Join(m.Accepts.Labels, ", "))
+	}
+	if m.Accepts.Where != "" {
+		fmt.Printf("  where         %s\n", m.Accepts.Where)
+	}
+	if len(m.Accepts.Labels) == 0 && m.Accepts.Where == "" {
+		fmt.Println("  takes         nothing by policy — only items that pin it by id.")
+		fmt.Println("                code-pantry target set " + root + " -where '…'   to change that")
+	}
 	if m.Armed() {
 		fmt.Println()
 		fmt.Println("  ARMED: this medium deletes anything policy does not call for, without")
@@ -98,7 +109,10 @@ func cmdTargetAdd(p *app.Pantry, root string, opts app.AddTargetOptions, assumeY
 	if root == "" {
 		return errors.New("target add needs a path: code-pantry target add /media/you/DRIVE")
 	}
-	if !assumeYes {
+	// A medium that is already a target only has its path refreshed, which
+	// changes nothing on it, so there is nothing to confirm.
+	_, readErr := target.Read(root)
+	if !assumeYes && errors.Is(readErr, target.ErrNoMarker) {
 		ok, err := confirmTarget(root, opts)
 		if err != nil {
 			return err
@@ -206,13 +220,16 @@ func planRows(pl app.Plan) ([]render.PlanRow, []render.PlanExtra, []render.PlanS
 // which is the next task; until then `place` is the surface that lets you see
 // what arming a medium would actually do to it BEFORE it does it — which is
 // the right order for a tool whose destructive path is unattended by design.
-func cmdPlace(p *app.Pantry, dryRun bool) error {
+func cmdPlace(p *app.Pantry, dryRun, paths bool, only string) error {
 	pl, err := p.Plan()
 	if err != nil {
 		return err
 	}
+	if paths {
+		return placePaths(p, pl, only)
+	}
 	wants, extras, short := planRows(pl)
-	render.Plan(os.Stdout, wants, extras, short, pl.Problems, true)
+	render.Plan(os.Stdout, wants, extras, short, pl.Problems, pl.Notes, true)
 	if !dryRun {
 		fmt.Println()
 		fmt.Println("Carrying this out is not built yet — it arrives with mode × fill and the two")
@@ -248,4 +265,180 @@ func reportReplication(p *app.Pantry) bool {
 		}
 	}
 	return true
+}
+
+// targetChangeFromFlags builds a change from the flags actually given on the
+// command line. A flag left out is left alone; a flag given as "" clears the
+// field, which is how a rule or a label list is removed.
+func targetChangeFromFlags() app.TargetChange {
+	var c app.TargetChange
+	flag.Visit(func(f *flag.Flag) {
+		v := f.Value.String()
+		switch f.Name {
+		case "label":
+			c.Label = &v
+		case "mode":
+			m := target.Mode(v)
+			c.Mode = &m
+		case "fill":
+			fl := target.Fill(v)
+			c.Fill = &fl
+		case "mirror":
+			mp := target.MirrorPolicy(v)
+			c.MirrorPolicy = &mp
+		case "accepts":
+			l := splitList(v)
+			c.Labels = &l
+		case "where":
+			c.Where = &v
+		case "medium":
+			k := target.MediumKind(v)
+			c.MediumKind = &k
+		case "location":
+			c.Location = &v
+		case "capacity":
+			c.CapacityHint = &v
+		case "reserve":
+			c.Reserve = &v
+		}
+	})
+	return c
+}
+
+// cmdTargetSet changes what an existing target takes.
+//
+// It is confirmed like `target add`, for the same reason: what a medium may be
+// filled with, and whether it deletes, is decided here at configure time and
+// never asked again when the medium is used (AGENTS.md principle 5).
+func cmdTargetSet(p *app.Pantry, root string, c app.TargetChange, assumeYes bool) error {
+	if root == "" {
+		return errors.New("target set needs a path: code-pantry target set /media/you/DRIVE -where 'group == crews'")
+	}
+	before, err := target.Read(root)
+	if errors.Is(err, target.ErrNoMarker) {
+		return fmt.Errorf("%s is not a target yet — use: code-pantry target add %s", root, root)
+	}
+	if err != nil {
+		return err
+	}
+	after := c.Apply(before)
+	changes := markerDiff(before, after)
+	if len(changes) == 0 {
+		fmt.Printf("%s (target %q): nothing to change.\n", root, before.ID)
+		return nil
+	}
+	if !assumeYes {
+		if !isTTY(os.Stdin) {
+			return errors.New("target set needs a terminal to confirm on, or -yes to say you have already decided")
+		}
+		fmt.Printf("Change target %q at %s?\n\n", before.ID, root)
+		for _, l := range changes {
+			fmt.Println("  " + l)
+		}
+		if after.Armed() && !before.Armed() {
+			fmt.Println()
+			fmt.Println("  YOU ARE ARMING A HARD MIRROR. On attach this medium will DELETE anything")
+			fmt.Println("  policy does not call for, unattended, with no further confirmation — that")
+			fmt.Println("  is the point of it, and this is the only time you will be asked.")
+		}
+		fmt.Print("\nType yes to continue: ")
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(strings.TrimSpace(line), "yes") {
+			fmt.Println("nothing written.")
+			return nil
+		}
+	}
+	_, now, err := p.SetTarget(root, c)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("target %q updated\n", now.ID)
+	for _, l := range changes {
+		fmt.Println("  " + l)
+	}
+	fmt.Printf("  wrote %s\n", target.MarkerPath(root))
+	if now.Armed() && !before.Armed() {
+		fmt.Println()
+		fmt.Println("  ARMED. On attach this medium will delete anything policy does not call")
+		fmt.Println("  for, unattended and without asking. You have just made that decision;")
+		fmt.Println("  it will not be put to you again.")
+	}
+	return p.Flush()
+}
+
+// markerDiff lists the policy fields that differ, as "field: old → new".
+func markerDiff(a, b target.Marker) []string {
+	var out []string
+	add := func(name, x, y string) {
+		if x != y {
+			out = append(out, fmt.Sprintf("%-14s %s → %s", name, orNone(x), orNone(y)))
+		}
+	}
+	add("label", a.Label, b.Label)
+	add("mode", string(a.Mode), string(b.Mode))
+	add("fill", string(a.Fill), string(b.Fill))
+	add("mirror_policy", string(a.MirrorPolicy), string(b.MirrorPolicy))
+	add("accepts", strings.Join(a.Accepts.Labels, ","), strings.Join(b.Accepts.Labels, ","))
+	add("where", a.Accepts.Where, b.Accepts.Where)
+	add("medium_kind", string(a.MediumKind), string(b.MediumKind))
+	add("location", a.Location, b.Location)
+	add("capacity", a.CapacityHint, b.CapacityHint)
+	add("reserve", a.Reserve, b.Reserve)
+	return out
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "(none)"
+	}
+	return s
+}
+
+// placePaths prints, one per line, every path the plan wants on one medium —
+// held or not — relative to the pantry base, which is also the path it goes
+// at from the medium's root. That is the input `rsync --files-from` takes, so
+// a hand copy is the plan and nothing else:
+//
+//	code-pantry place -paths -id fieldkit1 |
+//	  rsync -rt --modify-window=2 --files-from=- /srv/pantry/ /media/you/FIELDKIT1/
+//
+// Everything wanted is listed, not only what is missing, so the same command
+// run twice copies nothing the second time and the medium converges on the
+// plan. Nothing else is printed to stdout, so the list can be piped as it is.
+func placePaths(p *app.Pantry, pl app.Plan, only string) error {
+	if only == "" {
+		return errors.New("place -paths needs the medium: place -paths -id <target id>")
+	}
+	found := false
+	views, err := p.Targets()
+	if err != nil {
+		return err
+	}
+	for _, v := range views {
+		if v.ID == only {
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Errorf("no target with id %q — `code-pantry targets` lists them", only)
+	}
+	n := 0
+	for _, w := range pl.Wants {
+		if w.TargetID == only && w.RelPath != "" {
+			fmt.Println(w.RelPath)
+			n++
+		}
+	}
+	for _, note := range pl.Notes {
+		if strings.HasPrefix(note, only+" ") {
+			fmt.Fprintln(os.Stderr, "note:", note)
+		}
+	}
+	if n == 0 {
+		fmt.Fprintf(os.Stderr, "the plan puts nothing on %s\n", only)
+	}
+	return p.Flush()
 }

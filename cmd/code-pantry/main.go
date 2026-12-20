@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -43,11 +44,15 @@ Commands:
   targets      every medium the pantry spans, and which are attached
   devices      each medium's space, banded by how replaceable its contents are
   target add   make a medium part of the pantry (writes its marker)
+  target set   change what an existing target takes: any of -label -mode
+               -fill -mirror -accepts -where -medium -location -capacity
+               -reserve; a flag given as "" clears that field
   target show  what a medium says about itself
   drift        uses of superseded field names in inventory.yaml
   export       write the self-contained static index
   place        what would be copied to each medium, and why — a plan only:
-               nothing copies items onto a medium yet
+               nothing copies items onto a medium yet. With -paths -id <medium>,
+               just the paths, for rsync --files-from (see README)
   verify       re-read what is on the shelf and check it against the ledger
   replicate    write the ledger snapshot onto attached media (the catalogue,
                not the items)
@@ -59,16 +64,21 @@ Flags:
   -pantry      which configured pantry to work against
   -base        pantry root, overriding settings
   -item        limit sync to one item
-  -id          target id, for target add and init
+  -id          target id, for target add, init and place -paths
   -label       human label for a medium
   -mode        auto | prompt | manual | report | frozen
   -fill        policy | top-up | mirror
   -mirror      soft | hard   (only with -fill mirror)
-  -accepts     labels this medium takes, comma-separated
-  -where       rule for what it takes, e.g. "recoverability == not_recoverable_offline"
+  -accepts     item labels this medium takes, comma-separated: an item whose
+               labels: list names any of them is taken
+  -where       rule for what it takes, e.g. "group == crews && size < 1G".
+               Fields: recoverability bootstrap_role kind class storage_class
+               size name group priority labels. Operators: == != < <= > >=,
+               "x" in labels, && || ! and parentheses
   -medium      what the drive IS: usb | hdd | ssd | optical | tape | paper | …
   -location    where it normally lives, so copies can be spread across places
-  -yes         skip the confirmation for target add
+  -yes         skip the confirmation for target add / target set
+  -paths       with place -id: print only that medium's planned paths
   -dry-run     print the plan and change nothing
   -deep        with verify: check everything, ignoring tiers and the hash limit
 
@@ -112,8 +122,9 @@ func run() error {
 		location  = flag.String("location", "", "where this medium normally lives, e.g. go-bag")
 		capacity  = flag.String("capacity", "", "capacity hint, e.g. 128G")
 		reserve   = flag.String("reserve", "", "keep this much free, e.g. 8G")
-		assumeYes = flag.Bool("yes", false, "skip the confirmation for target add")
+		assumeYes = flag.Bool("yes", false, "skip the confirmation for target add and target set")
 		dryRun    = flag.Bool("dry-run", false, "print the plan and change nothing")
+		paths     = flag.Bool("paths", false, "with place and -id: print only the planned paths for that medium")
 		deep      = flag.Bool("deep", false, "verify everything, ignoring the tier schedule and hash limit")
 	)
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
@@ -236,7 +247,7 @@ func run() error {
 	case "devices":
 		return cmdDevices(p)
 	case "place":
-		return cmdPlace(p, *dryRun)
+		return cmdPlace(p, *dryRun, *paths, *targetID)
 	case "replicate":
 		return cmdReplicate(p)
 	case "verify":
@@ -257,12 +268,14 @@ func run() error {
 				CapacityHint: *capacity,
 				Reserve:      *reserve,
 			}, *assumeYes)
+		case "set":
+			return cmdTargetSet(p, arg(2), targetChangeFromFlags(), *assumeYes)
 		case "show":
 			return cmdTargetShow(p, arg(2))
 		case "":
-			return fmt.Errorf("target needs a subcommand: add or show")
+			return fmt.Errorf("target needs a subcommand: add, set or show")
 		default:
-			return fmt.Errorf("unknown target subcommand %q — try add or show", arg(1))
+			return fmt.Errorf("unknown target subcommand %q — try add, set or show", arg(1))
 		}
 	default:
 		flag.Usage()
@@ -386,8 +399,12 @@ func cmdScan(p *app.Pantry) error {
 	if err != nil {
 		return err
 	}
-	for _, id := range sw.Checked {
-		fmt.Printf("  checked %s\n", id)
+	for _, m := range sw.Media {
+		fmt.Printf("  checked %s: %d of %d inventoried item(s) on it\n", m.ID, m.Found, m.Looked)
+		if m.Found == 0 && m.Looked > 0 {
+			fmt.Printf("    copies count only at their shelf path from the medium's root, e.g.\n")
+			fmt.Printf("    %s — `place -paths -id %s` lists them\n", filepath.Join(m.Root, examplePath(p)), m.ID)
+		}
 	}
 	for _, sk := range sw.Skipped {
 		fmt.Printf("  skipped %s\n", sk)
@@ -512,4 +529,15 @@ func splitList(s string) []string {
 		}
 	}
 	return out
+}
+
+// examplePath is one inventoried item's shelf path, to show where a copy has
+// to sit on a medium for a scan to find it.
+func examplePath(p *app.Pantry) string {
+	for _, it := range p.Inventory.Items() {
+		if rel := it.RelPath(); rel != "" {
+			return rel
+		}
+	}
+	return "<class>/<group>/<name>"
 }

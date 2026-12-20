@@ -121,16 +121,63 @@ reasons in it, and those reasons are the most valuable thing in the file.
   `discovered`, `review`, `verify`, `export`, and the interactive view you get
   by running `code-pantry` with no arguments.
 - **Media:** `target add` arms a drive (it writes the drive's marker),
-  `targets` and `devices` show every drive and its space, and `replicate`
-  writes the ledger snapshot (`ledger.yaml`, `index.html`, `README.txt`) onto
-  attached drives.
+  `target set` changes what an armed drive takes, `target show` prints its
+  marker, `targets` and `devices` show every drive and its space, and
+  `replicate` writes the ledger snapshot (`ledger.yaml`, `index.html`,
+  `README.txt`) onto attached drives.
+
+### Saying what a drive takes
+
+A drive takes nothing until its marker says what. Give it labels, a rule, or
+both, when you arm it or afterwards:
+
+```sh
+code-pantry -id fieldkit1 -where 'group == crews' target add /media/you/FIELDKIT1
+code-pantry -where 'group == crews && size < 1G' target set /media/you/FIELDKIT1
+code-pantry -accepts bootstrap,crews target set /media/you/FIELDKIT1
+code-pantry -where '' target set /media/you/FIELDKIT1     # clear the rule again
+```
+
+- `-accepts` takes item labels: an item whose `labels:` list names any of
+  them goes on the drive.
+- `-where` is a rule over these fields: `recoverability`, `bootstrap_role`,
+  `kind`, `class`, `storage_class`, `size`, `name`, `group`, `priority`,
+  `labels`. Write it with `==`, `!=`, `<`, `<=`, `>`, `>=`, `"x" in labels`,
+  `&&`, `||`, `!` and parentheses. Sizes take units: `size < 1G`.
+- An item can also name drives itself with `pin: [fieldkit1]`.
+
+`target set` changes only the flags you give it, keeps the drive's identity,
+and asks before it writes, like `target add`; `-yes` says you have decided.
+`target add` on a drive that is already a target only updates where it is
+mounted.
+
+### Copying items onto a drive
 
 **Nothing copies your items onto a drive yet.** `place` only plans: it says
-what *would* go on each drive and why, and copies nothing, with or without
-`-dry-run`. Until that is built, copy the planned paths yourself (for example
-`rsync -aR` from the shelf), then run `scan` and `replicate` so the ledger and
-the drive's catalogue record what is really there. Running `place` and
-`replicate` alone refreshes the catalogue on a drive, not its contents.
+what *would* go on each drive and why, with each item's path, and copies
+nothing, with or without `-dry-run`. Until copying is built, copy the plan
+yourself. `place -paths -id <drive>` prints the planned paths and nothing else,
+which is what `rsync --files-from` reads:
+
+```sh
+code-pantry place -paths -id fieldkit1 |
+  rsync -rt --modify-window=2 --files-from=- /srv/pantry/ /media/you/FIELDKIT1/
+code-pantry scan        # records what is now on each attached drive
+code-pantry replicate   # rewrites each drive's catalogue (scan does this too)
+```
+
+- **Copy into the drive's root, not a subfolder.** A copy counts only at the
+  same path it has under the pantry base, from the root of the drive, which is
+  where `place -paths` puts it. `scan` says how many items it found on each
+  drive, and where it looked when it found none.
+- **`-rt`, not `-a`, for FAT and exFAT sticks.** They have no Unix owners or
+  permissions to copy; `--modify-window=2` allows for FAT's two-second
+  timestamps, so an unchanged file is not copied again.
+- The source directory is the pantry base. This assumes the storage roots sit
+  under it, as in `examples/inventory.yaml`.
+
+Running `place` and `replicate` alone refreshes the catalogue on a drive, not
+its contents.
 
 Not built yet: carrying out a `place` plan, the claim audit, `pressure-plan`,
 and the served web UI.

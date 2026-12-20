@@ -140,8 +140,9 @@ func (p *Pantry) AddTarget(root string, opts AddTargetOptions) (target.Marker, e
 		if err := p.RegisterTarget(existing); err != nil {
 			return existing, err
 		}
-		return existing, fmt.Errorf("%s is already target %q — its remembered path is now up to date",
-			root, existing.ID)
+		return existing, fmt.Errorf("%s is already target %q — its remembered path is now up to date, "+
+			"and nothing else was changed. To change what it takes, use: code-pantry target set %s -where …",
+			root, existing.ID, root)
 	} else if !errors.Is(err, target.ErrNoMarker) {
 		return m, err
 	}
@@ -247,4 +248,98 @@ func suggestID(root string) string {
 		return "medium-" + strings.ToLower(model.NewCID()[:8])
 	}
 	return id
+}
+
+// TargetChange is what `target set` changes on a medium that is already a
+// target. A nil field is left as it is; a non-nil one replaces it, including
+// with "" to clear it — clearing a rule is a change somebody can want.
+//
+// Identity is not here. The cid is forever (AGENTS.md principle 10), the id
+// names every presence record, and the role decides authority (ADR-0011);
+// none of them is a policy setting.
+type TargetChange struct {
+	Label        *string
+	Mode         *target.Mode
+	Fill         *target.Fill
+	MirrorPolicy *target.MirrorPolicy
+	Labels       *[]string
+	Where        *string
+	MediumKind   *target.MediumKind
+	Location     *string
+	CapacityHint *string
+	Reserve      *string
+}
+
+// Empty reports whether the change would change nothing.
+func (c TargetChange) Empty() bool {
+	return c.Label == nil && c.Mode == nil && c.Fill == nil && c.MirrorPolicy == nil &&
+		c.Labels == nil && c.Where == nil && c.MediumKind == nil && c.Location == nil &&
+		c.CapacityHint == nil && c.Reserve == nil
+}
+
+// Apply returns the marker with the change made, without writing anything, so
+// the caller can show both before asking.
+func (c TargetChange) Apply(m target.Marker) target.Marker {
+	set := func(dst *string, v *string) {
+		if v != nil {
+			*dst = *v
+		}
+	}
+	set(&m.Label, c.Label)
+	set(&m.Location, c.Location)
+	set(&m.CapacityHint, c.CapacityHint)
+	set(&m.Reserve, c.Reserve)
+	set(&m.Accepts.Where, c.Where)
+	if c.Mode != nil {
+		m.Mode = *c.Mode
+	}
+	if c.Fill != nil {
+		m.Fill = *c.Fill
+		// A mirror policy only means something under fill: mirror. Leaving a
+		// stale one behind after moving off mirror would make the marker read
+		// as armed-in-waiting to anyone opening it.
+		if m.Fill != target.FillMirror && c.MirrorPolicy == nil {
+			m.MirrorPolicy = ""
+		}
+	}
+	if c.MirrorPolicy != nil {
+		m.MirrorPolicy = *c.MirrorPolicy
+	}
+	if c.Labels != nil {
+		m.Accepts.Labels = append([]string(nil), (*c.Labels)...)
+	}
+	if c.MediumKind != nil {
+		m.MediumKind = *c.MediumKind
+	}
+	return m
+}
+
+// SetTarget changes the policy of a medium that is already a target.
+//
+// `target add` on such a medium only refreshes its remembered path: adding is
+// minting an identity, and a second `add` must never quietly rewrite one. This
+// is the separate, explicit way to say what an existing medium should take.
+// Like arming, it is a configure-time decision, so the caller confirms first
+// (AGENTS.md principle 5); nothing at use time asks again.
+func (p *Pantry) SetTarget(root string, c TargetChange) (before, after target.Marker, err error) {
+	before, err = target.Read(root)
+	if errors.Is(err, target.ErrNoMarker) {
+		return before, before, fmt.Errorf("%s is not a target yet — use: code-pantry target add %s", root, root)
+	}
+	if err != nil {
+		return before, before, err
+	}
+	if c.Empty() {
+		return before, before, errors.New("target set changes nothing without at least one of " +
+			"-label -mode -fill -mirror -accepts -where -medium -location -capacity -reserve")
+	}
+	after = c.Apply(before)
+	if err := target.Update(root, after); err != nil {
+		return before, before, err
+	}
+	after, err = target.Read(root)
+	if err != nil {
+		return before, after, err
+	}
+	return before, after, p.RegisterTarget(after)
 }
