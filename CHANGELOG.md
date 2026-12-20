@@ -8,12 +8,26 @@ A release candidate never gets its own section. Work accumulates in
 `## Unreleased` and that section is *renamed* when the release is promoted, so
 the reader of a promotion sees one entry per version rather than one per tag.
 
-## Unreleased
+## v0.1.0 — 2026-12-21
 
-Everything below is what v0.1.0 will contain. `v0.1.0-rc1` (2026-08-25) was cut
-from part of it; it is a tag, not a release.
+The first release. `v0.1.0-rc1` to `v0.1.0-rc8` led up to it; this release is
+the `v0.1.0-rc8` commit.
 
 ### Added
+- **Release binaries.** Every release, and every release candidate, comes with
+  static linux `amd64` and `arm64` binaries built by CI, stamped with their
+  version, and a `SHA256SUMS` to check them against.
+- **Saying what a drive takes, and copying the plan onto it.** `target set`
+  changes an existing target's policy (`-accepts`, `-where`, `-fill`, `-mode`
+  and the rest; `""` clears a field), keeping its identity and asking first.
+  `place` shows each item's path and notes a drive whose policy takes nothing;
+  `place -paths -id <drive>` prints just the paths, for `rsync --files-from`.
+  `scan` says how many inventoried items it found on each attached drive, and
+  where it looked when it found none. The README documents the fields and
+  operators `-where` can use, and a copy recipe that suits FAT and exFAT.
+- **`forget <name>`** removes an item you have taken out of `inventory.yaml`
+  from the ledger, with its recorded copies on every medium. It lists them,
+  asks first, refuses an item the inventory still lists, and touches no files.
 - **`review` — the promote loop as a command.** On a terminal it opens the
   interactive Review screen directly: unreviewed discoveries largest-first,
   <code>a</code> adopt (a fragment to paste, never a write), <code>i</code>
@@ -31,8 +45,9 @@ from part of it; it is a tag, not a release.
 - **Each medium's space, measured and banded.** `code-pantry devices` and the
   TUI's Media screen draw every drive as a bar — cannot be remade / keep if
   possible / safe to discard first / waiting on you / outside the pantry /
-  free — with the two counts that matter most beneath: items existing on **no
-  other medium**, and items not verified in over six months. Capacity and free
+  free — with the counts that matter most beneath: items existing on **no
+  other medium**, items never verified, and items last verified over six
+  months ago. Capacity and free
   are what `statfs` says, never a guess; a drive in a drawer shows its
   last-known shape **with the date**, never a zero. The printed form carries
   its bands in distinct characters and no colour at all, so it survives a
@@ -153,6 +168,16 @@ from part of it; it is a tag, not a release.
 - Product spec, design notes and eleven ADRs.
 
 ### Fixed
+- `devices` no longer reports copies that have never been verified as "not
+  verified in over 6 months"; the two are counted separately.
+- A failed `init` says what the pantry base is, where that came from, and how to
+  choose another. The Quick start passes `-base`, which `init` writes into the
+  settings file; the example inventory no longer sets roots that had no effect.
+- The stanza `make stage` prints is now an item that `scan` claims and `sync`
+  reports as present, instead of a sync failure on every run and a duplicate
+  discovery. A raw item with no source that the pantry holds is `present`.
+- The inventory header documents the raw driver's source fields and
+  `checksum:`, which `sync` checks a download against.
 - Renaming, regrouping or reclassifying an item no longer orphans its bytes. It
   was producing two ledger rows, a doubled space figure and a duplicate download
   from a single file, while reporting "0 inventoried items found on disk" and
@@ -200,6 +225,11 @@ move the file to `~/.config/code-pantry/settings.yaml`. `status` prints which
 file is in play and which rung chose it, so you can check before trusting a run.
 The ledger is unaffected and does not move; nothing migrates and nothing is
 deleted.
+
+Upgrade: config change — `make install` no longer stages a copy of the binary
+into `/mnt/data/code-pantry` by default. Pass the pantry's base to keep that
+copy: `make install PANTRY=/srv/pantry`. Without it, nothing is staged and
+the install says so.
 
 Coming from no install at all, there is nothing to undo: `init` against an
 existing directory is non-destructive and will not overwrite a `README.txt` you
