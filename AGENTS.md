@@ -22,6 +22,21 @@ Read `spec.md` first. It is the contract; everything here is orientation.
 
 Answer questions from those before asking the maintainer.
 
+## Your own agent instructions
+
+This file is for everyone who works on the repository. Instructions that are
+yours alone, such as pointers to your own notes or how you like to work, go in
+`.claude/CLAUDE.md` at the repository root. Git ignores `.claude/`, and Claude
+Code loads `.claude/CLAUDE.md` alongside this file. It can be a symlink to
+wherever you keep them, so they stay out of the repository and follow you
+between checkouts:
+
+```sh
+ln -s ~/notes/code-pantry-agent.md .claude/CLAUDE.md
+```
+
+Point other agents at the same file in their own configuration.
+
 ## Non-negotiable principles
 
 These are not style preferences. Each one exists because breaking it makes the

@@ -3,6 +3,9 @@
 # which build it is.
 /bin/
 /dist/
+# A bare `go build ./cmd/code-pantry` writes here, unstamped and not static;
+# `make build` writes bin/code-pantry instead.
+/code-pantry
 
 # Local pantry scratch
 *.tmp
