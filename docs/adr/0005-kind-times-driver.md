@@ -1,7 +1,7 @@
 # 0005 — Item model is `kind` × `driver`, two axes
 
 ## Status
-Accepted — 2026-08-25 (The maintainer, grilling Q13, via [private notes] History/thoughts/package-managers.md`)
+Accepted — 2026-08-25
 
 ## Context
 code-pantry must eventually hold things acquired in wildly different ways: git

@@ -2,7 +2,6 @@
 # next-rc.sh [rev]: print the release-candidate tag <rev> (default HEAD) should
 # get, or nothing when it needs none. .github/workflows/release.yml runs it
 # after every push to main that passes CI, so the newest rc is always main.
-# (house conventions §4; adapted from surfactor's scripts/next-rc.sh.)
 #
 # - Nothing for a commit that already has a version tag, or one a later tagged
 #   commit already contains: runs finish out of order, and the newest rc must

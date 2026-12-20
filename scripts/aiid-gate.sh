@@ -19,15 +19,19 @@ set -uo pipefail
 AIID="${1:-}"
 [ -n "$AIID" ] || { echo "usage: $(basename "$0") <AIID>   e.g. AIID11" >&2; exit 2; }
 
-: "${SIMPLEMEETING_URL:=http://simplemeeting.example}"
+# Which SimpleMeeting to ask. There is no default: a guessed instance is how a
+# lookup ends up answering "not found" for a record that exists.
+if [ -z "${SIMPLEMEETING_URL:-}" ]; then
+  echo "SIMPLEMEETING_URL is not set: point it at the SimpleMeeting instance to ask" >&2
+  exit 2
+fi
 export SIMPLEMEETING_URL
 SMQUERY="${SMQUERY:-$(command -v smquery || true)}"
 
 if [ -z "$SMQUERY" ] || [ ! -x "$SMQUERY" ]; then
   cat >&2 <<EOF
-smquery not found. Build it from the simplemeeting repo:
-  go build -o /tmp/smquery <simplemeeting source>/cmd/smquery
-then re-run with SMQUERY=/tmp/smquery, or put it on PATH.
+smquery not found. Build it from the SimpleMeeting source (cmd/smquery), then
+re-run with SMQUERY=<path to it>, or put it on PATH.
 EOF
   exit 2
 fi
@@ -42,10 +46,10 @@ if [ $? -ne 0 ] || [ -z "$where" ]; then
 fi
 echo "instance: $where" >&2
 
-# Resolve the slug now rather than hard-coding it. The maintainer, 2026-08-30: qualified
-# refs always, and slugs stay short (4 chars, 6 at most) — CODEPANTRY became CP
-# within a day of being introduced, so any slug written into a file here would
-# already be stale.
+# Resolve the slug now rather than hard-coding it: refs are always qualified,
+# and slugs stay short (4 chars, 6 at most) — CODEPANTRY became CP within a day
+# of being introduced, so any slug written into a file here would already be
+# stale.
 slug=$("$SMQUERY" series list -url "$SIMPLEMEETING_URL" 2>/dev/null | python3 -c '
 import sys, json
 try:
@@ -66,7 +70,7 @@ ref="$slug:$AIID"
 case $? in
   0) echo "$ref is OPEN — still blocked. Do not start; the maintainer has not answered." >&2; exit 1 ;;
   5) echo "$ref is closed — unblocked." >&2; exit 0 ;;
-  1) echo "$ref not found on this instance. Check you are pointed at prod." >&2; exit 2 ;;
+  1) echo "$ref not found on this instance. Check SIMPLEMEETING_URL names the right instance." >&2; exit 2 ;;
   2) echo "$ref is ambiguous across series." >&2; exit 2 ;;
   *) echo "$ref could not be resolved ($SIMPLEMEETING_URL)." >&2; exit 2 ;;
 esac

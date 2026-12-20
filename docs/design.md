@@ -1,45 +1,7 @@
 # code-pantry — design notes
 
 Decisions with their rationale. Architectural ones are ADRs (`docs/adr/`); this
-file holds the rest, plus the map of where everything lives.
-
-## Pointers to the private notes
-
-Meta-work lives in the private notes under [private notes], per house conventions §2:
-
-- **`Grilling Log - code-pantry.md`** — Q1–Q14 verbatim, with the maintainer's answers and
-  the consequences drawn from each. The single best source for "why is it like
-  this"; read it before asking him anything.
-- **`code-pantry — design brief.html`** — the illustrated walkthrough of how the
-  app works.
-- **`Personas/Persona - the maintainer (pantry keeper).md`** — a persona
-  walkthrough run 2026-08-28 against the spec before M1 completion; four modes
-  (curator, emergency operator, static-export reader, pressure-tester) with
-  spec gaps flagged in the maintainer comment slots (attach-trigger mechanism,
-  requires/provides entry path, whether the static export bakes in a
-  pressure-plan ranking).
-- **`Design History/`** — where the app came from, and none of it authoritative.
-  `initial-spec.md` and `initial-spec-addition.md` are the original brief, still
-  written as `repo-cache` with the superseded single `class:` axis.
-  `thoughts/unknown-assets-thoughts.md` and `thoughts/package-managers.md` are
-  The maintainer's own working notes, marked **non-authoritative** — ChatGPT output he
-  found sensible — and adopted only where the grilling log says they were
-  adopted. ADR-0002, ADR-0003 and ADR-0005 came out of those two.
-
-- **`Gotchas/Gotchas and Blind Spots - code-pantry.md`** — what a reasonable
-  person assumes about this app and is wrong about, written down as it bites.
-  Opened 2026-09-12.
-- **`Inbox/`** — reports sibling apps have raised against code-pantry. Three so
-  far, all triaged. Find untriaged ones with
-  `grep -rl '^status: open'` over that directory.
-- **`backlog/`** — the task backlog itself, since 2026-09-12. `<repo>/backlog`
-  is a committed symlink to it, so every `backlog` command still runs from the
-  repo root.
-
-The first four moved out of the repo on 2026-08-29 by the test in house conventions §2:
-would a fresh agent need this open to write the next commit? No — what still
-binds from them is in `spec.md` and the ADRs, which is where a build session
-reads. Cite them by their private notes path if you need to; do not copy them back.
+file holds the rest.
 
 ## Architecture at a glance
 
@@ -149,8 +111,8 @@ mute, and mute on the day of an outage is the failure the tool exists to avoid.
 or `DESTDIR`) and then **stages a second copy into the pantry** under
 `critical-assets/code-pantry/`.
 
-The staging is the interesting half, and the argument for it is the maintainer's rather
-than ours. The weak version is "the binary died with the machine". The strong
+The staging is the interesting half, and the argument for it is the
+maintainer's. The weak version is "the binary died with the machine". The strong
 one, which is the recorded reason:
 
 > part of a full bootstrap (e.g. from a bootstrap drive, after full loss of all
@@ -166,7 +128,7 @@ Staging copies bytes and **prints a YAML fragment to paste**. It does not touch
 `inventory.yaml` — ADR-0003 holds here as everywhere, and the surface that
 stages the tool's own binary is the one most tempted to make an exception.
 
-Three properties the convention keeps, since seven other repos will copy it:
+Three properties it keeps:
 
 - **No sudo by default.** `~/.local/bin`, not `/usr/local/bin`.
 - **A `-dirty` tree is refused** unless `FORCE=1`. The version is stamped from
@@ -181,63 +143,37 @@ Three properties the convention keeps, since seven other repos will copy it:
 pantry content, and the one code path in this program that removes pantry content
 is an armed hard mirror.
 
-## Deliberate deviations from house conventions
+## Releases: tagging and building are one job
 
-*Per "deviating is fine; deviating silently is not".*
+Every merge to `main` that passes CI becomes the next release candidate, so
+the newest rc is always `main`, and an rc only ever exists after a merge. The
+job that names the rc (`scripts/next-rc.sh`) is the same job that tags it,
+builds the static linux amd64/arm64 binaries, checks they carry the tag, and
+publishes the pre-release (`.github/workflows/release.yml`).
 
-- **`/project-init` was not used**, though it was requested. [[Fable Blitz Plan]]
-  records it dying on Virtella (2026-07-08) and says explicitly: *"Skip
-  `/project-init` entirely — don't debug it, don't retry it."* Its constituent
-  steps were run directly via the recipe that note documents as having worked.
-  `.specify/` is created separately for `/sdd`.
-- **Bare AIIDs in task files, until the slug exists.** house conventions §2 wants
-  a cross-repo blocker written qualified — `CODEPANTRY:AIID11`, never a bare
-  `AIID11`. The qualified form cannot resolve yet: SimpleMeeting prod is v0.6.0
-  and its series carry no slug, so writing it down today would produce a
-  citation nothing can look up. TASK-36 holds the adoption, gated on the seam
-  reaching prod, and says to confirm each mapping through the record's
-  `raisedIn` before rewriting any ref. The reasoning is in the private notes inbox
-  report *"your AIID citations do not resolve"* (2026-08-30, refused on its
-  central claim: the citations resolve on prod, the verifier read dev).
-- **Three commits carry `Changelog:` trailers git never parsed.** `f375cc2`,
-  `f7f6fc2` and `911a3eb` put the trailer block a blank line above
-  `Co-Authored-By`, which house conventions §6 warns about — git reads only the
-  last paragraph, so `make changelog` cannot see them. Their material was
-  written into `CHANGELOG.md` by hand and is present under Added and Fixed, so
-  nothing is lost. The messages are **not** being rewritten: all three are on
-  `origin/main`, and a history rewrite to recover lines already transcribed
-  would cost a force-push. `make changelog` warns about them on every run, and
-  the audit row clears by itself when v0.1.0 is promoted and the range moves
-  past them.
-  The same three will be missing from the generated notes of the first
-  release (release.yml builds them from trailers); `CHANGELOG.md` is the
-  complete record for v0.1.0.
-- **The release flow, without the release App.** house conventions §4 cuts an
-  rc on every merge to `main` that passes CI, and moving a repo onto that
-  flow normally means surfactor's `rc-tag.yml` plus the `twinvigil-release`
-  GitHub App: a tag pushed with `GITHUB_TOKEN` starts no workflow, and
-  surfactor's rc tag has to start its rc deploy. code-pantry deploys nothing,
-  so the job that names and pushes the rc tag (`scripts/next-rc.sh`) is the
-  same job that builds the static linux amd64/arm64 binaries and publishes the
-  pre-release (`.github/workflows/release.yml`), and `GITHUB_TOKEN` is enough.
-  A release (`vX.Y.Z`) is still tagged by a person or a session on the rc's
-  commit and pushed from outside CI, which does start the workflow. The maintainer,
-  2026-12-19: *"rc tags only being after merge to main … mainly what I want is
-  CI to auto build release binaries for linux on arm and amd64 at least."*
-  house conventions has no rule yet for release binaries of an app that
-  deploys nowhere; this is the first.
-- **Nothing else.** code-pantry is a full suite citizen: dev port 8438, version
-  stamp, `make dev-publish`, changelog, milestones, and (since 2026-09-12) its
-  backlog in the private notes behind a committed symlink.
+It is one job because a tag pushed with the workflow's own `GITHUB_TOKEN`
+starts no further workflow. A project that deploys an rc somewhere needs a
+separate credential so its tag can trigger the deploy; code-pantry deploys
+nothing, so nothing has to be triggered and `GITHUB_TOKEN` is enough. A release
+(`vX.Y.Z`) is tagged on the commit of the rc being promoted and pushed from
+outside CI, which does start the workflow.
+
+## Three commits whose trailers git never parsed
+
+`f375cc2`, `f7f6fc2` and `911a3eb` put their `Changelog:` trailers a blank line
+above the last paragraph, and git reads trailers only from the last paragraph,
+so `make changelog` cannot see them. Their material was written into
+`CHANGELOG.md` by hand, so nothing is lost; they will be missing from the
+generated notes of v0.1.0, for which `CHANGELOG.md` is the complete record.
 
 ## Why not headless
 
-It would have been the easy call — a CLI that syncs files looks headless. The maintainer's
+It would have been the easy call — a CLI that syncs files looks headless. The
 Q2 answer was "cli, static html index, and browsable web ui", all three, and the
 reason holds up: during an outage the question "what do I have?" needs answering
 from a phone on the LAN, not only from the terminal of the machine holding the
-disk. So house conventions §1 and §3 apply in full, and code-pantry takes port
-**8438** (board twin **6438**).
+disk. So every surface says which build it is, and `make dev-publish` serves a
+development build on port **8438**.
 
 The three surfaces are three renderers over one ledger, not three code paths. The
 static HTML export is the survival surface and has the hardest constraint: it must
@@ -251,9 +187,9 @@ repos. `code-pantry` everywhere, in the binary name too.
 
 ## Open, deliberately
 
-- **Drivers beyond `git` and `raw`** — deferred by the maintainer at Q13. ADR-0005 makes
+- **Drivers beyond `git` and `raw`** — deferred at Q13. ADR-0005 makes
   them additive.
-- **Two-way ITApp sync** — designed (ADR-0007), unbuilt, and blocked on a format
-  suggestion requested via `itapp/docs/inbox/`.
+- **Two-way ITApp sync** — designed (ADR-0007), unbuilt, and waiting on an
+  export format agreed with ITApp.
 - **GitHub starred-repo discovery** — in the original spec, deferred to M5. It is a
   discovery source, and the discovery pipeline (ADR-0003) has to exist first.

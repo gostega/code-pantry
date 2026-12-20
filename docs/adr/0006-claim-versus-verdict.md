@@ -1,7 +1,7 @@
 # 0006 — Recoverability is a claim; the audit produces a verdict
 
 ## Status
-Accepted — 2026-08-25 (The maintainer, grilling Q8)
+Accepted — 2026-08-25
 
 ## Context
 `recoverability` is the field the entire tool exists to serve — it decides what

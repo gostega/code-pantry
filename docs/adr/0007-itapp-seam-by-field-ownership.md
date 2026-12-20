@@ -1,7 +1,7 @@
 # 0007 — The ITApp seam partitions field ownership instead of syncing
 
 ## Status
-Accepted — 2026-08-25 (The maintainer, grilling Q12; the two-way design is the agent's call)
+Accepted — 2026-08-25
 
 ## Context
 The maintainer wants to mark a software CI in ITApp — "Docker", "VSCode" — and have it
@@ -35,8 +35,7 @@ wrong.
 `cid` (ADR-0008) is the correlation key. Primary direction is **ITApp →
 code-pantry**. The export direction is **medium + asset, itemised**.
 
-Per house conventions §4 the link is optional and config-driven in both
-directions. **Neither app is ever a hard dependency of the other**; dropping
+The link is optional and config-driven in both directions. **Neither app is ever a hard dependency of the other**; dropping
 code-pantry leaves ITApp holding CIs that simply stop updating.
 
 Physical media are explicitly **not** the integration — a USB drive is an ordinary

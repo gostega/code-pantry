@@ -30,18 +30,18 @@ func TestRecoverabilityNamesAreTheAppInstallContract(t *testing.T) {
 	}
 }
 
-// Same contract, checked against the actual script on disk rather than against
-// a copy of it, so drift on either side is caught. Skipped when the skill is
-// not installed, which is the case in CI.
-func TestRecoverabilityMatchesInstalledAppInstallSkill(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip("no home directory")
+// Same contract, checked against an external script that validates the
+// values by name, so drift on either side is caught. Set
+// CODE_PANTRY_RECORD_APP_SCRIPT to its path to run this; skipped otherwise,
+// which is the case in CI.
+func TestRecoverabilityMatchesTheRecordAppScript(t *testing.T) {
+	path := os.Getenv("CODE_PANTRY_RECORD_APP_SCRIPT")
+	if path == "" {
+		t.Skip("CODE_PANTRY_RECORD_APP_SCRIPT not set")
 	}
-	path := home + "/.claude/skills/app-install/helpers/record-app.sh"
 	b, err := os.ReadFile(path)
 	if err != nil {
-		t.Skip("app-install skill not installed on this machine")
+		t.Fatalf("CODE_PANTRY_RECORD_APP_SCRIPT=%s: %v", path, err)
 	}
 	script := string(b)
 	for _, r := range Recoverabilities {

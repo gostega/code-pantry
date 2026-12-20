@@ -18,20 +18,13 @@ import (
 // instead: a private host, a path into private notes, a decision quoted by its
 // author. Nothing errors, and the reader can follow none of it.
 //
-// Checked: every Markdown file, everything under examples/, and the worked
-// inventory.yaml, unless it is on the internal list. A new file is checked
-// until someone decides otherwise, which is the safe way round. The internal
-// list is the decision record (agent instructions, spec, design notes, ADRs),
-// which quotes decisions with their dates and points at working-out kept
-// outside the repository, on purpose. Adapted from surfactor's
-// public_docs_test.go.
+// The repository is public, so every text file is reader-facing: the docs,
+// the decision record (spec, design notes, ADRs, agent instructions), the
+// source and its comments, the scripts and the build files. A new file is
+// checked until someone decides otherwise, which is the safe way round. The
+// only exemption is this file, which has to spell out the shapes it looks for.
 var internalDocs = []string{
-	"AGENTS.md",
-	"CLAUDE.md",
-	"spec.md",
-	"docs/design.md",
-	"docs/adr/",
-	"backlog/",
+	"internal/docs/public_docs_test.go",
 }
 
 // The repository root, from internal/docs.
@@ -105,14 +98,29 @@ func isInternalDoc(rel string) bool {
 	return false
 }
 
+// textExt are the file types that carry prose a reader sees; binaries and test
+// fixtures captured from elsewhere (testdata/) are not ours to word.
+var textExt = []string{".md", ".go", ".sh", ".yaml", ".yml", ".json", ".txt", ".html", ".mjs", ".py"}
+
 func readerFacing(rel string) bool {
-	return strings.HasSuffix(rel, ".md") || strings.HasPrefix(rel, "examples/") ||
-		rel == "inventory.yaml"
+	if strings.Contains(rel, "/testdata/") {
+		return false
+	}
+	base := filepath.Base(rel)
+	if base == "Makefile" || base == ".gitignore" {
+		return true
+	}
+	for _, e := range textExt {
+		if strings.HasSuffix(rel, e) {
+			return true
+		}
+	}
+	return false
 }
 
 func checkReaderFacingFiles(t *testing.T, rules []docRule) {
 	t.Helper()
-	skipDirs := map[string]bool{".git": true, ".claude": true, "bin": true, "dist": true}
+	skipDirs := map[string]bool{".git": true, ".claude": true, "bin": true, "dist": true, "backlog": true, "node_modules": true}
 	var checked []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -147,7 +155,9 @@ func checkReaderFacingFiles(t *testing.T, rules []docRule) {
 		t.Fatal(err)
 	}
 	// A walk that silently found nothing would pass, and prove nothing.
-	for _, want := range []string{"README.md", "CHANGELOG.md", "inventory.yaml", "examples/inventory.yaml"} {
+	for _, want := range []string{"README.md", "CHANGELOG.md", "AGENTS.md", "spec.md", "docs/design.md",
+		"docs/adr/0001-go-single-static-binary.md", "Makefile", "cmd/code-pantry/main.go",
+		"inventory.yaml", "examples/inventory.yaml", ".github/workflows/release.yml"} {
 		found := false
 		for _, c := range checked {
 			found = found || c == want

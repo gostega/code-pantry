@@ -18,8 +18,8 @@ run is a ledger that fails in exactly the scenario it was built for. The maintai
 answer — CLI *and* static HTML *and* web UI — is the same instinct: the artifact
 has to survive the tool.
 
-The maintainer's own notes on unknown assets — [private notes] History/thoughts/unknown-assets-thoughts.md` — wrote
-it as `ledger.db / ledger.yaml`, leaving the choice open.
+The early design notes wrote it as `ledger.db / ledger.yaml`, leaving the
+choice open.
 
 ## Decision
 Both, with a clear authority relationship.

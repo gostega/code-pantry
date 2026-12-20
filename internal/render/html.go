@@ -13,7 +13,7 @@ import (
 
 // Version is the code-pantry version stamped into the pages this build writes,
 // so a page found on a drive can say what made it. Set from main at startup;
-// "dev" for a build outside the release path (house conventions §1 — never a
+// "dev" for a build outside the release path (never a
 // literal in source).
 var Version = "dev"
 

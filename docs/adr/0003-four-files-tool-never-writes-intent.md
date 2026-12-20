@@ -1,7 +1,7 @@
 # 0003 — Four files, and the tool never writes the curated one
 
 ## Status
-Accepted — 2026-08-25 (The maintainer, grilling Q7, via [private notes] History/thoughts/unknown-assets-thoughts.md`)
+Accepted — 2026-08-25
 
 ## Context
 `scan` finds a 4.7 GB file nobody told the tool about. Something has to happen to
@@ -15,7 +15,7 @@ it. The obvious options each fail:
   reorder, or lose the comment explaining why something matters. That comment is
   the most valuable content in the file.
 - **Adopt it as equivalent to a curated item** — conflates "the tool found this"
-  with "The maintainer decided this matters", which is precisely the distinction the
+  with "the maintainer decided this matters", which is precisely the distinction the
   recoverability model exists to preserve.
 
 ## Decision

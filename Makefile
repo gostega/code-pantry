@@ -11,9 +11,7 @@ VERSION      := $(if $(GIT_UNCLEAN),$(patsubst %-dirty,%,$(GIT_DESCRIBE))-dirty,
 LDFLAGS    := -s -w -X main.version=$(VERSION)
 GOFLAGS    := CGO_ENABLED=0
 
-# Installation. code-pantry is writing the suite's first `make install`, so this
-# block is the convention the other seven repos copy — approved by the maintainer on
-# 2026-08-30 ("sounds ok, go with this for now").
+# Installation.
 #
 # ~/.local/bin by default so nothing here ever needs sudo. DESTDIR is honoured
 # for packaging. Override either on the command line: make install PREFIX=/usr/local
@@ -60,7 +58,7 @@ release: check-cgo test
 
 # ── installation ────────────────────────────────────────────────────────────
 #
-# The version is stamped from `git describe` (house conventions §1), so an
+# The version is stamped from `git describe`, so an
 # installed binary can always say what it is. A -dirty tree would produce one
 # that claims a version it is not, and the whole point of the stamp is being
 # able to trust it when something is wrong. FORCE=1 is the deliberate override.
@@ -112,10 +110,12 @@ uninstall-timer:
 clean:
 	rm -rf bin dist
 
-# house conventions §3 — the registry in the private notes is the authority.
+# DEV_PUBLISH_PORTS, if set, names a JSON registry of dev ports ({"code-pantry":
+# 8438, ...}); when it is set, the Makefile's PORT must agree with it. Unset,
+# there is nothing to check against.
 check-port:
-	@r="$${DEV_PUBLISH_PORTS:-$DEV_PUBLISH_PORTS}"; \
-	if [ -f "$$r" ]; then \
+	@r="$${DEV_PUBLISH_PORTS:-}"; \
+	if [ -n "$$r" ] && [ -f "$$r" ]; then \
 	  want=$$(grep -o '"code-pantry"[[:space:]]*:[[:space:]]*[0-9]*' "$$r" | grep -o '[0-9]*$$'); \
 	  if [ -n "$$want" ] && [ "$$want" != "$(PORT)" ]; then \
 	    echo "PORT DRIFT: registry says $$want, Makefile says $(PORT)"; exit 1; fi; \
@@ -133,7 +133,6 @@ backlog-publish:
 backlog-publish-stop:
 	@bash scripts/dev-publish.sh backlog-stop $(BOARD_PORT)
 
-# The changelog since the last release, from commit trailers (house conventions
-# §6). The same script writes the GitHub Release notes in CI (release.yml).
+# The changelog since the last release, from commit trailers. The same script writes the GitHub Release notes in CI (release.yml).
 changelog:
 	@bash scripts/changelog.sh
