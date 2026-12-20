@@ -10,8 +10,8 @@ the reader of a promotion sees one entry per version rather than one per tag.
 
 ## v0.1.0 — 2026-12-21
 
-The first release. `v0.1.0-rc1` to `v0.1.0-rc8` led up to it; this release is
-the `v0.1.0-rc8` commit.
+The first release. `v0.1.0-rc1` to `v0.1.0-rc9` led up to it; this release is
+the `v0.1.0-rc9` commit.
 
 ### Added
 - **Release binaries.** Every release, and every release candidate, comes with
@@ -168,6 +168,8 @@ the `v0.1.0-rc8` commit.
 - Product spec, design notes and eleven ADRs.
 
 ### Fixed
+- A release binary is stamped with its release version. Promoting an rc puts
+  two tags on one commit, and the build used to name the rc.
 - `devices` no longer reports copies that have never been verified as "not
   verified in over 6 months"; the two are counted separately.
 - A failed `init` says what the pantry base is, where that came from, and how to
