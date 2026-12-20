@@ -2,7 +2,9 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -49,6 +51,8 @@ Commands:
                -reserve; a flag given as "" clears that field
   target show  what a medium says about itself
   drift        uses of superseded field names in inventory.yaml
+  forget       remove an item the inventory no longer lists from the ledger,
+               with its recorded copies; never touches any bytes
   export       write the self-contained static index
   place        what would be copied to each medium, and why — a plan only:
                nothing copies items onto a medium yet. With -paths -id <medium>,
@@ -77,7 +81,7 @@ Flags:
                "x" in labels, && || ! and parentheses
   -medium      what the drive IS: usb | hdd | ssd | optical | tape | paper | …
   -location    where it normally lives, so copies can be spread across places
-  -yes         skip the confirmation for target add / target set
+  -yes         skip the confirmation for target add, target set and forget
   -paths       with place -id: print only that medium's planned paths
   -dry-run     print the plan and change nothing
   -deep        with verify: check everything, ignoring tiers and the hash limit
@@ -122,7 +126,7 @@ func run() error {
 		location  = flag.String("location", "", "where this medium normally lives, e.g. go-bag")
 		capacity  = flag.String("capacity", "", "capacity hint, e.g. 128G")
 		reserve   = flag.String("reserve", "", "keep this much free, e.g. 8G")
-		assumeYes = flag.Bool("yes", false, "skip the confirmation for target add and target set")
+		assumeYes = flag.Bool("yes", false, "skip the confirmation for target add, target set and forget")
 		dryRun    = flag.Bool("dry-run", false, "print the plan and change nothing")
 		paths     = flag.Bool("paths", false, "with place and -id: print only the planned paths for that medium")
 		deep      = flag.Bool("deep", false, "verify everything, ignoring the tier schedule and hash limit")
@@ -182,7 +186,7 @@ func run() error {
 	// scan, sync, replicate, export — all write.
 	writes := map[string]bool{
 		"init": true, "sync": true, "scan": true, "export": true,
-		"target": true, "place": true, "replicate": true, "verify": true, "": true,
+		"target": true, "place": true, "replicate": true, "verify": true, "forget": true, "": true,
 	}[cmd]
 
 	p, err := app.Open(app.Options{
@@ -250,6 +254,8 @@ func run() error {
 		return cmdPlace(p, *dryRun, *paths, *targetID)
 	case "replicate":
 		return cmdReplicate(p)
+	case "forget":
+		return cmdForget(p, arg(1), *assumeYes)
 	case "verify":
 		return cmdVerify(p, *deep, *item)
 	case "target":
@@ -540,4 +546,55 @@ func examplePath(p *app.Pantry) string {
 		}
 	}
 	return "<class>/<group>/<name>"
+}
+
+// cmdForget removes a ledger row the inventory no longer asks for.
+//
+// It is confirmed because it removes knowledge, not bytes: a copy recorded on
+// a drive in a drawer is known only from this row, and once it is gone the
+// pantry no longer knows that copy exists (absent is not missing — AGENTS.md
+// principle 3 — but forgotten is). So every recorded copy is listed first.
+func cmdForget(p *app.Pantry, name string, assumeYes bool) error {
+	f, err := p.ForgetPlan(name)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("forget %q (cid %s)\n", f.Name, f.CID)
+	if len(f.Copies) == 0 {
+		fmt.Println("  no copies recorded")
+	}
+	offline := 0
+	for _, c := range f.Copies {
+		state := "attached"
+		if !c.TargetOnline {
+			state = "not attached"
+			offline++
+		}
+		fmt.Printf("  copy on %-14s %s   (%s)\n", c.TargetID, c.Path, state)
+	}
+	if offline > 0 {
+		fmt.Printf("\n  %d of those copies are on media that are not attached. After this, the\n", offline)
+		fmt.Println("  ledger no longer records that they exist.")
+	}
+	fmt.Println("\n  The ledger row goes; no files are touched anywhere. Bytes still under a")
+	fmt.Println("  storage root come back as a discovery on the next scan.")
+	if !assumeYes {
+		if !isTTY(os.Stdin) {
+			return errors.New("forget needs a terminal to confirm on, or -yes to say you have already decided")
+		}
+		fmt.Print("\nType yes to continue: ")
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(strings.TrimSpace(line), "yes") {
+			fmt.Println("nothing changed.")
+			return nil
+		}
+	}
+	if _, err := p.Forget(name); err != nil {
+		return err
+	}
+	fmt.Printf("forgot %q\n", f.Name)
+	return p.Flush()
 }

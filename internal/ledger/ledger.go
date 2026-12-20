@@ -429,6 +429,32 @@ func (s *Store) ForgetPresence(cid, targetID string) error {
 	return err
 }
 
+// ForgetItem removes an item from the ledger: its row, every presence record
+// for it on every medium, and its review state, in one transaction.
+//
+// It touches no bytes anywhere. It exists for rows that are no longer true of
+// anything the inventory asks for — an entry removed from inventory.yaml, a
+// discovery that has since been claimed under another name — which otherwise
+// stay in the ledger, and in every drive's catalogue, for ever. The caller
+// decides which rows qualify; see app.Pantry.Forget.
+func (s *Store) ForgetItem(cid string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`DELETE FROM presence WHERE cid=?`,
+		`DELETE FROM review WHERE cid=?`,
+		`DELETE FROM items WHERE cid=?`,
+	} {
+		if _, err := tx.Exec(q, cid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // PresenceOn returns every recorded copy on one target.
 func (s *Store) PresenceOn(targetID string) ([]Presence, error) {
 	rows, err := s.db.Query(

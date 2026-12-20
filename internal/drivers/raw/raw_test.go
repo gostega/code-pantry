@@ -635,3 +635,22 @@ func TestGitHubURLShapes(t *testing.T) {
 		}
 	}
 }
+
+// #12. An item with no source that the pantry already holds — the staged copy
+// of this tool — is present, not a failure on every sync.
+func TestNoSourceURLButHeldIsPresent(t *testing.T) {
+	dest := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dest, "code-pantry-v1"), []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := Driver{}.Sync(context.Background(), Request{Name: "code-pantry"}, dest)
+	if r.Action != "present" || r.Err != nil {
+		t.Fatalf("action = %q, err = %v; want present, no error", r.Action, r.Err)
+	}
+	if r.SizeBytes != int64(len("binary")) {
+		t.Errorf("size = %d, want %d", r.SizeBytes, len("binary"))
+	}
+	if got := read(t, filepath.Join(dest, "code-pantry-v1")); string(got) != "binary" {
+		t.Error("a held file was touched")
+	}
+}

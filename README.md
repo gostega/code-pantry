@@ -126,7 +126,9 @@ reasons in it, and those reasons are the most valuable thing in the file.
 - **The shelf:** `init`, `sync` (git mirrors, and downloaded files checked
   against a declared checksum), `scan`, `status`, `list`, `drift`,
   `discovered`, `review`, `verify`, `export`, and the interactive view you get
-  by running `code-pantry` with no arguments.
+  by running `code-pantry` with no arguments. `forget <name>` removes an item
+  you have taken out of `inventory.yaml` from the ledger, with its recorded
+  copies; it lists them and asks first, and touches no files.
 - **Media:** `target add` arms a drive (it writes the drive's marker),
   `target set` changes what an armed drive takes, `target show` prints its
   marker, `targets` and `devices` show every drive and its space, and
