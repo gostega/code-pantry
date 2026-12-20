@@ -41,6 +41,25 @@
 #           regenerated (docs/adr/0008). It is what keeps an item identifiable
 #           after a rename, a move between drives, or an export to ITApp.
 #
+# ── fetching a file (driver: raw) ────────────────────────────────────────────
+#
+#   source.url           a direct link to the file, or a GitHub release page
+#                        (.../releases/latest or .../releases/tag/<tag>)
+#   source.file_pattern  with a release page: the asset to take, as a glob
+#   source.files         instead of a pattern: the exact asset names to take
+#   checksum             the vendor's published sha256 for the file, written
+#                        sha256:<hex> or as bare hex. sync refuses a download
+#                        that does not match ("not placed"), and leaves a file
+#                        already on the shelf untouched if it does not. One sum
+#                        describes one file, so it needs the item to resolve to
+#                        exactly one. Pinning a sum to .../releases/latest
+#                        pins that release: when a new one appears, sync fails
+#                        until you update the sum, which is the point.
+#
+#   Without a checksum, sync trusts the HTTPS download and the ledger records
+#   the hash of what arrived, so `verify` catches later corruption on disk but
+#   not a bad download.
+#
 # Updated 2026-08-25: migrated off the pre-rename vocabulary this file was
 # drafted in — `destination` → `storage_class`, the single `class` axis split
 # into `kind` + `driver`, and `theoretically_buildable` (from the superseded

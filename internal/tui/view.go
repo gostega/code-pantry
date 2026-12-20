@@ -323,8 +323,12 @@ func (m Model) spaceLegend(d app.DeviceSpace) string {
 		b.WriteString(styAlarm.Render(fmt.Sprintf("  ! %s HERE %s ON NO OTHER MEDIA (%s)",
 			countOf(d.SoleItems, "ITEM"), verb, bytesOf(d.SoleBytes))) + "\n")
 	}
+	if d.NeverVerified > 0 {
+		b.WriteString(styWait.Render(fmt.Sprintf("  ! %s NEVER VERIFIED",
+			countOf(d.NeverVerified, "ITEM"))) + "\n")
+	}
 	if d.OverdueVerify > 0 {
-		b.WriteString(styWait.Render(fmt.Sprintf("  ! %s NOT VERIFIED IN OVER 6 MONTHS",
+		b.WriteString(styWait.Render(fmt.Sprintf("  ! %s LAST VERIFIED OVER 6 MONTHS AGO",
 			countOf(d.OverdueVerify, "ITEM"))) + "\n")
 	}
 	return b.String()

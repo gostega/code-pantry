@@ -49,6 +49,7 @@ func cmdDevices(p *app.Pantry) error {
 			OutsideBytes: d.OutsideBytes,
 
 			SoleItems: int64(d.SoleItems), SoleBytes: d.SoleBytes,
+			NeverVerified: int64(d.NeverVerified),
 			OverdueVerify: int64(d.OverdueVerify),
 		}
 		if !d.Measured.IsZero() {

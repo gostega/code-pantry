@@ -16,9 +16,15 @@
 # program writes it (docs/adr/0003, AGENTS.md principle 1).
 set -euo pipefail
 
-PANTRY="${1:?pantry path required}"
+PANTRY="${1:-}"
 BIN="${2:?binary path required}"
 VERSION="${3:?version required}"
+
+if [[ -z $PANTRY ]]; then
+  echo "note: no PANTRY given — nothing staged."
+  echo "      make stage PANTRY=<your pantry base>, e.g. make stage PANTRY=/srv/pantry"
+  exit 0
+fi
 
 if [[ ! -d $PANTRY ]]; then
   echo "note: no pantry at $PANTRY — nothing staged."

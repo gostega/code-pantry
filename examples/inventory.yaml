@@ -1,8 +1,13 @@
-# A starting inventory. Copy it somewhere of your own, change the roots and the
-# items, and point code-pantry at it:
+# A starting inventory. Copy it into the directory that will be your pantry,
+# change the items, and initialise the pantry there:
 #
+#     mkdir -p /srv/pantry
 #     cp examples/inventory.yaml /srv/pantry/inventory.yaml
-#     code-pantry -inventory /srv/pantry/inventory.yaml init
+#     cd /srv/pantry && code-pantry -base /srv/pantry init
+#
+# The pantry's location (its base) comes from -base, and init writes it into
+# ~/.config/code-pantry/settings.yaml so later commands need no flag. It does
+# not come from this file.
 #
 # This file is yours from then on: code-pantry reads it and never writes it.
 # The two classifications, and every other field, are explained in the header
@@ -12,12 +17,14 @@
 # Items need no `cid:` here: one is assigned the first time the item is seen,
 # and kept in the ledger from then on.
 
-storage:
-  roots:
-    source:          /srv/pantry/source
-    assets:          /srv/pantry/assets
-    critical_assets: /srv/pantry/critical-assets
-    manifests:       /srv/pantry/manifests
+# The three storage classes live under the base by default (source/, assets/,
+# critical-assets/), and the ledger always lives in <base>/manifests. Set a
+# root only to put one class somewhere else, for example critical assets on a
+# portable drive:
+#
+# storage:
+#   roots:
+#     critical_assets: /media/you/PORTABLE/critical-assets
 
 repos:
 
@@ -46,6 +53,10 @@ assets:
     source:
       url: https://github.com/ventoy/Ventoy/releases/latest
       file_pattern: "ventoy-*-linux.tar.gz"
+    # The vendor's published sha256 for that file. sync refuses a download that
+    # does not match. Left out here because it pins one release; see the header
+    # of the repository's inventory.yaml.
+    # checksum: sha256:<hex from the release's sha256 file>
     storage_class: critical_assets
     priority: critical
     bootstrap_role: essential
