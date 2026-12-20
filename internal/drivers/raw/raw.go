@@ -102,6 +102,14 @@ func (d Driver) Sync(ctx context.Context, req Request, dest string) drivers.Resu
 	}
 
 	if req.URL == "" {
+		// An item with no source is one the pantry holds but cannot fetch:
+		// the staged copy of this tool, a file someone placed by hand. Held,
+		// it is present, and sync says so rather than failing on every run.
+		if size := dirSize(dest); size > 0 {
+			res.Action, res.SizeBytes = "present", size
+			res.Note = "no source url: kept as it is, never fetched"
+			return finish()
+		}
 		res.Action, res.Err = "skipped", errors.New("no source url")
 		return finish()
 	}

@@ -63,16 +63,14 @@ cat <<YAML
   - name: code-pantry
     kind: release
     driver: raw
-    group: infra/pantry
     storage_class: critical_assets
     bootstrap_role: essential
     recoverability: not_recoverable_offline
     priority: critical
     labels: [bootstrap]
-    source:
-      url: https://github.com/gostega/code-pantry
     notes: >
       The pantry's own reader, staged by 'make install'. Kept here so a
       bootstrap drive carries both the register and the means to propagate it
       again after total loss. Static, no cgo — it runs on a rescue ISO.
+      No source: sync keeps it as it is; make stage refreshes it.
 YAML
