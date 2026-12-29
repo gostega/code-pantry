@@ -2,8 +2,7 @@ package ledger
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
+	"io"
 	"strings"
 	"time"
 )
@@ -22,17 +21,14 @@ type SnapshotMeta struct {
 	PantryPath    string
 }
 
-// WriteSnapshot writes a read-only ledger snapshot onto a replica medium.
+// WriteSnapshot writes a read-only ledger snapshot, for a replica medium.
 //
 // ADR-0011. There is no ledger.db beside it and there never will be: copying
 // the database is what invites someone to run against it, and a second
 // writable copy of the truth is a merge problem waiting for the worst possible
 // week. So this is text, it says what it is in its first line, and it is the
 // only ledger a replica carries.
-func WriteSnapshot(path string, rows []Row, meta SnapshotMeta) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
+func WriteSnapshot(w io.Writer, rows []Row, meta SnapshotMeta) error {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "# SNAPSHOT — NOT AUTHORITATIVE\n")
@@ -91,11 +87,8 @@ func WriteSnapshot(path string, rows []Row, meta SnapshotMeta) error {
 		}
 	}
 
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	_, err := io.WriteString(w, b.String())
+	return err
 }
 
 // ReplicaReadme is the plain-prose note left on a replica medium.

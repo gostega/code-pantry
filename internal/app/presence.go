@@ -10,6 +10,7 @@ import (
 	"github.com/gostega/code-pantry/internal/digest"
 	"github.com/gostega/code-pantry/internal/ledger"
 	"github.com/gostega/code-pantry/internal/model"
+	"github.com/gostega/code-pantry/internal/target"
 )
 
 // SweepResult is what one pass over the attached media learned.
@@ -188,6 +189,13 @@ func (p *Pantry) sweepOne(root, targetID string, items []model.Item) (int, int, 
 			// The medium is in front of us and the bytes are not on it. This
 			// is the one case that clears a copy.
 			if _, had := sizes[cid]; had {
+				// ...unless it has just been unplugged, and this is the empty
+				// folder it was mounted on. Asked again for each one, because it
+				// can happen at any point, and once is enough to stop.
+				if m, err := target.Read(root); err != nil || m.ID != targetID {
+					return confirmed, forgotten, append(errs, fmt.Errorf(
+						"%s went away while it was being looked at. What the ledger had for it is kept", targetID))
+				}
 				if err := p.Store.ForgetPresence(cid, targetID); err != nil {
 					errs = append(errs, err)
 					continue

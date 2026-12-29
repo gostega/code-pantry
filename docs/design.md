@@ -114,6 +114,8 @@ it:
 - **Writes go through an `os.Root` opened on the medium.** A link on a stick
   cannot lead a write elsewhere, and if the drive is pulled out the writes fail
   rather than landing in the empty mountpoint on the system disk.
+  The catalogue goes the same way. Temporary files are always new ones: opening
+  whatever already has that name would follow a link.
 - **The kernel's cached copy is dropped before reading back.** Without that, the
   read-back compares memory with memory and passes on a stick that kept nothing.
 - **A git mirror is not just its files.** Its empty `refs/` has to be copied or

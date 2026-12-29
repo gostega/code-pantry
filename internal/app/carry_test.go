@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -342,6 +343,14 @@ func TestAGitMirrorStaysCurrentOnTheMedium(t *testing.T) {
 	if git(on, "rev-parse", "main") != git(work, "rev-parse", "main") {
 		t.Fatal("the copy is not at the same commit")
 	}
+	// Without its refs/ git sees no repository, and no missing file says so.
+	if err := os.RemoveAll(filepath.Join(on, "refs")); err != nil {
+		t.Fatal(err)
+	}
+	if r := resultFor(t, place(t, p), "tool"); r.Action != "updated" {
+		t.Errorf("a mirror with no refs/ was %s", r.Action)
+	}
+	git(on, "rev-parse", "main")
 
 	// A fetch leaves a loose ref, which is copied; packing then removes it from
 	// the shelf only, and another commit moves the packed value on.
@@ -364,6 +373,178 @@ func TestAGitMirrorStaysCurrentOnTheMedium(t *testing.T) {
 	}
 	if v, _ := p.Verify(VerifyOptions{Deep: true}); len(v.Bad) > 0 {
 		t.Errorf("verify reports damage that is not there: %+v", v.Bad)
+	}
+}
+
+// Review of PR 10: four ways a damaged or half-readable shelf copy got past the
+// checksum, or a sound one was refused.
+func TestTheShelfIsCheckedWholeBeforeItIsSpread(t *testing.T) {
+	setup := func(t *testing.T) (p *Pantry, shelf, on string) {
+		p, base := placePantry(t)
+		shelf = filepath.Join(base, "critical-assets", "proxmox-iso")
+		write(t, filepath.Join(shelf, "notes"), "good")
+		if _, err := p.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		dir := addMedium(t, p, "stick", AddTargetOptions{Labels: []string{"bootstrap"}})
+		place(t, p)
+		return p, shelf, filepath.Join(dir, "critical-assets", "proxmox-iso")
+	}
+	later := time.Now().Add(time.Hour)
+
+	t.Run("one file of two differs on the medium", func(t *testing.T) {
+		p, _, on := setup(t)
+		write(t, filepath.Join(on, "notes"), "evil") // same size, other date
+		os.Chtimes(filepath.Join(on, "notes"), later, later)
+		if r := resultFor(t, place(t, p), "proxmox-iso"); r.Action != "updated" {
+			t.Errorf("a sound shelf copy was refused: %+v", r)
+		}
+		if read(t, filepath.Join(on, "notes")) != "good" {
+			t.Error("the medium still has the wrong bytes")
+		}
+	})
+	t.Run("an unreadable entry does not switch the check off", func(t *testing.T) {
+		p, shelf, on := setup(t)
+		blob := filepath.Join(shelf, "blob")
+		b := []byte(read(t, blob))
+		b[0] = 'X'
+		write(t, blob, string(b))
+		os.Chtimes(blob, later, later)
+		os.Remove(filepath.Join(shelf, "notes"))
+		os.Symlink("gone", filepath.Join(shelf, "notes")) // four bytes, as before
+		if r := resultFor(t, place(t, p), "proxmox-iso"); r.Action != "failed" {
+			t.Errorf("%+v, want a refusal", r)
+		}
+		if read(t, filepath.Join(on, "blob"))[0] == 'X' {
+			t.Error("a damaged file replaced a good one")
+		}
+	})
+	t.Run("a link at the temporary name", func(t *testing.T) {
+		p, shelf, on := setup(t)
+		write(t, filepath.Join(shelf, "notes"), "bad!")
+		os.Chtimes(filepath.Join(shelf, "notes"), later, later)
+		os.Symlink("notes", filepath.Join(on, "notes.part"))
+		if r := resultFor(t, place(t, p), "proxmox-iso"); r.Action != "failed" {
+			t.Errorf("%+v, want a refusal", r)
+		}
+		if read(t, filepath.Join(on, "notes")) != "good" {
+			t.Error("the finished file was written over through the link")
+		}
+	})
+	t.Run("the shelf is on another disk", func(t *testing.T) {
+		p, base := placePantry(t)
+		moved := filepath.Join(t.TempDir(), "critical")
+		if err := os.Rename(filepath.Join(base, "critical-assets"), moved); err != nil {
+			t.Fatal(err)
+		}
+		p.Roots.CriticalAssets = moved
+		blob := filepath.Join(moved, "proxmox-iso", "blob")
+		write(t, blob, "X"+read(t, blob)[1:])
+		dir := addMedium(t, p, "stick", AddTargetOptions{Labels: []string{"bootstrap"}})
+		if r := resultFor(t, place(t, p), "proxmox-iso"); r.Action != "failed" {
+			t.Errorf("%+v, want a refusal", r)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "critical-assets", "proxmox-iso")); err == nil {
+			t.Error("the damaged copy reached the medium")
+		}
+	})
+}
+
+func TestARefusedItemTakesBackOnlyItsOwnFiles(t *testing.T) {
+	p, base := placePantry(t)
+	blob := filepath.Join(base, "critical-assets", "proxmox-iso", "blob")
+	write(t, blob, "X"+read(t, blob)[1:])
+	dir := addMedium(t, p, "stick", AddTargetOptions{Labels: []string{"bootstrap"}})
+	part := filepath.Join(dir, "critical-assets", "proxmox-iso.part")
+	write(t, filepath.Join(part, "holiday.txt"), "mine")
+	if r := resultFor(t, place(t, p), "proxmox-iso"); r.Action != "failed" {
+		t.Fatalf("%+v, want a refusal", r)
+	}
+	if read(t, filepath.Join(part, "holiday.txt")) != "mine" {
+		t.Error("somebody else's file went with it")
+	}
+	if _, err := os.Stat(filepath.Join(part, "blob")); err == nil {
+		t.Error("the damaged file was left behind")
+	}
+}
+
+func TestTheCatalogueCannotBeLedOffTheMedium(t *testing.T) {
+	p, _ := placePantry(t)
+	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
+	outside := t.TempDir()
+	write(t, filepath.Join(outside, "index.html"), "theirs")
+	if err := os.Symlink(outside, filepath.Join(dir, "manifests")); err != nil {
+		t.Fatal(err)
+	}
+	rep := place(t, p)
+	if len(rep.Snapshots) != 1 || rep.Snapshots[0].Err == nil {
+		t.Errorf("the catalogue should be reported as not written: %+v", rep.Snapshots)
+	}
+	if left, _ := os.ReadDir(outside); len(left) != 1 || read(t, filepath.Join(outside, "index.html")) != "theirs" {
+		t.Error("a link on the medium sent the catalogue outside it")
+	}
+}
+
+func TestAMediumPulledOutWhileBeingLookedAtKeepsItsRecord(t *testing.T) {
+	p, _ := placePantry(t)
+	addMedium(t, p, "stick", AddTargetOptions{Where: everything})
+	place(t, p)
+	// What an unplugged drive leaves is its empty mountpoint.
+	_, forgotten, errs := p.sweepOne(t.TempDir(), "stick", p.Inventory.Items())
+	if forgotten != 0 || len(errs) != 1 {
+		t.Errorf("forgot %d copies that are still on the drive, errors %v", forgotten, errs)
+	}
+	if got, _ := p.Store.PresenceOn("stick"); len(got) != 3 {
+		t.Errorf("the ledger has %d of 3 copies left", len(got))
+	}
+}
+
+func TestTheRehearsalKnowsWhatPlaceWouldDo(t *testing.T) {
+	p, base := placePantry(t)
+	write(t, filepath.Join(base, "critical-assets", "proxmox-iso", "a"), strings.Repeat("a", 2<<20))
+	if _, err := p.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	dir := addMedium(t, p, "stick", AddTargetOptions{Labels: []string{"bootstrap"}})
+	addMedium(t, p, "still", AddTargetOptions{Where: everything, Mode: target.ModeFrozen})
+	// Two of the three megabytes are there from a run that was stopped.
+	part := filepath.Join(dir, "critical-assets", "proxmox-iso.part", "a")
+	write(t, part, strings.Repeat("a", 2<<20))
+	fi, _ := os.Stat(filepath.Join(base, "critical-assets", "proxmox-iso", "a"))
+	os.Chtimes(part, fi.ModTime(), fi.ModTime())
+	_, free, err := fsSpace(dir)
+	if err != nil || free <= 0 {
+		t.Skip("cannot measure this filesystem")
+	}
+	reserve := fmt.Sprintf("%dK", (free-(5<<19))>>10) // room for 2.5 MiB
+	if _, _, err := p.SetTarget(dir, TargetChange{Reserve: &reserve}); err != nil {
+		t.Fatal(err)
+	}
+	pl, err := p.PlacePlan("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re, err := p.Rehearse(pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range re.NoRoom {
+		if n.TargetID == "stick" {
+			t.Errorf("only 1 MiB is left to write, and there is room: %+v", n)
+		}
+	}
+	if len(re.Untouched) != 1 || re.Untouched[0].TargetID != "still" {
+		t.Errorf("a frozen medium is not something place would write to: %+v", re.Untouched)
+	}
+}
+
+func TestNamesThatDifferOnlyByCaseAreFound(t *testing.T) {
+	a, b, clash := foldClash([]shelfFile{{rel: "README"}, {rel: "docs/x"}, {rel: "readme"}})
+	if !clash || a != "README" || b != "readme" {
+		t.Errorf("got %q %q %v", a, b, clash)
+	}
+	if _, _, clash := foldClash([]shelfFile{{rel: "a/x"}, {rel: "b/x"}}); clash {
+		t.Error("the same name in two folders is not a clash")
 	}
 }
 
@@ -401,6 +582,19 @@ func TestPlaceCommandAsksNothing(t *testing.T) {
 	}
 	if out, err = run("-h"); err != nil || !strings.Contains(out, "Commands:") {
 		t.Errorf("-h should print the usage and succeed: %v\n%s", err, out)
+	}
+	// Nothing a medium in mode frozen is told about may read as if it will happen.
+	if out, err = run("target", "set", two, "-mode", "frozen", "-yes"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if out, err = run("place", "-dry-run", "-id", "two"); err != nil || strings.Contains(out, "WOULD COPY") || !strings.Contains(out, "its mode is frozen") {
+		t.Errorf("dry run of a frozen medium: %v\n%s", err, out)
+	}
+	// A medium left without its catalogue is not a finished one.
+	os.RemoveAll(filepath.Join(one, "manifests"))
+	write(t, filepath.Join(one, "manifests"), "a file where the folder goes")
+	if out, err = run("place", "-id", "one"); err == nil || !strings.Contains(out, "catalogue not written") {
+		t.Errorf("a missing catalogue did not reach the exit code: %v\n%s", err, out)
 	}
 	if out, err = run("place", "-id", "nope"); err == nil {
 		t.Errorf("an unknown medium was accepted:\n%s", out)

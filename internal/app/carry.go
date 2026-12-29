@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -153,14 +152,8 @@ func (p *Pantry) Place(ctx context.Context, opts PlaceOptions) (PlaceReport, err
 		if v.Marker == nil {
 			continue
 		}
-		if !v.Marker.Writable() {
-			rep.Untouched = append(rep.Untouched, MediumNote{TargetID: v.ID, Root: v.Marker.Root,
-				Mode: v.Marker.Mode, Why: "its mode is " + string(v.Marker.Mode)})
-			continue
-		}
-		if v.Marker.Role == target.RolePantry {
-			rep.Untouched = append(rep.Untouched, MediumNote{TargetID: v.ID, Root: v.Marker.Root, Err: true,
-				Why: "it claims role: pantry, and only one medium may be the pantry (docs/adr/0011)"})
+		if note := offLimits(*v.Marker); note != nil {
+			rep.Untouched = append(rep.Untouched, *note)
 			continue
 		}
 		var wants []Want
@@ -186,6 +179,18 @@ func (p *Pantry) Place(ctx context.Context, opts PlaceOptions) (PlaceReport, err
 	}
 	rep.Interrupted = ctx.Err() != nil
 	return rep, nil
+}
+
+// offLimits says why place writes nothing to a medium, or nil when it may.
+func offLimits(m target.Marker) *MediumNote {
+	switch {
+	case !m.Writable():
+		return &MediumNote{TargetID: m.ID, Root: m.Root, Mode: m.Mode, Why: "its mode is " + string(m.Mode)}
+	case m.Role == target.RolePantry:
+		return &MediumNote{TargetID: m.ID, Root: m.Root, Err: true,
+			Why: "it claims role: pantry, and only one medium may be the pantry (docs/adr/0011)"}
+	}
+	return nil
 }
 
 // placeOn copies the wanted items onto one medium. It returns a note when the
@@ -341,7 +346,7 @@ func (p *Pantry) recordPlaced(root string, w Want, git bool, sum string) error {
 func (p *Pantry) shelfCopy(w Want) (string, ledger.Presence, bool) {
 	rec, known := p.Store.PresenceAt(w.CID, p.LocalTargetID)
 	if known && rec.Path != "" {
-		if at, ok := containedJoin(p.Settings.Base, rec.Path); ok {
+		for _, at := range p.shelfPaths(rec.Path) {
 			if _, err := os.Stat(at); err == nil {
 				return at, rec, true
 			}
@@ -382,6 +387,8 @@ type Rehearsal struct {
 	NoRoom []PlaceResult
 	// Problems could not be looked at.
 	Problems []PlaceResult
+	// Untouched is media place would write nothing to, and why.
+	Untouched []MediumNote
 	// NotOnShelf are wanted and not in the pantry to be copied.
 	NotOnShelf []Want
 }
@@ -397,9 +404,23 @@ func (p *Pantry) Rehearse(pl Plan) (Rehearsal, error) {
 		if v.Marker == nil || v.ID == p.LocalTargetID {
 			continue
 		}
+		var wants []Want
+		for _, w := range inCopyOrder(pl.Wants) {
+			if w.TargetID == v.ID {
+				wants = append(wants, w)
+			}
+		}
+		if len(wants) == 0 {
+			continue
+		}
+		if note := offLimits(*v.Marker); note != nil {
+			out.Untouched = append(out.Untouched, *note)
+			continue
+		}
 		root, err := os.OpenRoot(v.Marker.Root)
 		if err != nil {
-			return out, err
+			out.Untouched = append(out.Untouched, MediumNote{TargetID: v.ID, Root: v.Marker.Root, Why: err.Error(), Err: true})
+			continue
 		}
 		c := &copier{root: root}
 		room := int64(-1)
@@ -407,10 +428,7 @@ func (p *Pantry) Rehearse(pl Plan) (Rehearsal, error) {
 			reserve, _ := target.ParseSize(v.Marker.Reserve)
 			room = max(free-reserve, 0)
 		}
-		for _, w := range inCopyOrder(pl.Wants) {
-			if w.TargetID != v.ID {
-				continue
-			}
+		for _, w := range wants {
 			src, _, ok := p.shelfCopy(w)
 			var it shelfItem
 			if ok {
@@ -423,14 +441,24 @@ func (p *Pantry) Rehearse(pl Plan) (Rehearsal, error) {
 				continue
 			}
 			var todo, unsure []shelfFile
+			var dirs []string
+			var dir string
 			if err == nil {
-				dir := filepath.ToSlash(w.RelPath)
-				if it.single {
-					dir = path.Dir(dir)
-				}
-				if todo, unsure, err = c.diff(it, src, dir); err == nil {
-					err = c.tooBig(todo)
-				}
+				// Where place would build it, so that what an interrupted run
+				// has already finished is not counted again.
+				dir, _, _, err = c.buildDir(it, filepath.ToSlash(w.RelPath))
+			}
+			if err == nil {
+				todo, unsure, err = c.diff(it, src, dir)
+			}
+			if err == nil {
+				err = c.tooBig(todo)
+			}
+			if err == nil {
+				err = c.sameName(it)
+			}
+			if it.git {
+				dirs = c.missingDirs(it, dir)
 			}
 			if err != nil {
 				out.Problems = append(out.Problems, PlaceResult{TargetID: v.ID, Item: w.Item, Action: "failed", Err: err})
@@ -445,7 +473,7 @@ func (p *Pantry) Rehearse(pl Plan) (Rehearsal, error) {
 				out.NoRoom = append(out.NoRoom, PlaceResult{TargetID: v.ID, Item: w.Item, Action: "no-room", Bytes: need,
 					Note: fmt.Sprintf("needs %s, and there would be room for %s", model.Bytes(need), model.Bytes(room))})
 				continue
-			case w.Held && len(todo)+len(unsure) > 0:
+			case w.Held && len(todo)+len(unsure)+len(dirs) > 0:
 				w.SizeBytes = need
 				out.Updates = append(out.Updates, w)
 			}

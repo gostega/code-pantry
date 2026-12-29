@@ -1,8 +1,12 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 
 	"github.com/gostega/code-pantry/internal/ledger"
@@ -83,8 +87,14 @@ func (p *Pantry) replicate(only string) ([]ReplicaResult, error) {
 }
 
 func (p *Pantry) replicateTo(m target.Marker, rows []ledger.Row, host string) ([]string, error) {
-	dir := filepath.Join(m.Root, ManifestsDirName)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// Through an os.Root, like every other write to a medium: a manifests/ that
+	// is a link must not lead these files onto somebody's system disk.
+	root, err := os.OpenRoot(m.Root)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(ManifestsDirName, 0o755); err != nil {
 		return nil, err
 	}
 
@@ -114,45 +124,71 @@ func (p *Pantry) replicateTo(m target.Marker, rows []ledger.Row, host string) ([
 	}
 
 	var wrote []string
-	snap := filepath.Join(dir, "ledger.yaml")
-	if err := ledger.WriteSnapshot(snap, scoped, meta); err != nil {
+	write := func(name string, body func(io.Writer) error) error {
+		at := path.Join(ManifestsDirName, name)
+		if err := writeRooted(root, at, body); err != nil {
+			return err
+		}
+		wrote = append(wrote, filepath.Join(m.Root, at))
+		return nil
+	}
+	if err := write("ledger.yaml", func(w io.Writer) error {
+		return ledger.WriteSnapshot(w, scoped, meta)
+	}); err != nil {
 		return wrote, err
 	}
-	wrote = append(wrote, snap)
-
-	index := filepath.Join(dir, "index.html")
-	f, err := os.Create(index)
-	if err != nil {
+	if err := write("index.html", func(w io.Writer) error {
+		return render.HTML(w, scoped, ledger.Summarise(scoped), p.Store.Generation())
+	}); err != nil {
 		return wrote, err
 	}
-	err = render.HTML(f, scoped, ledger.Summarise(scoped), p.Store.Generation())
-	cerr := f.Close()
-	if err != nil {
-		return wrote, err
-	}
-	if cerr != nil {
-		return wrote, cerr
-	}
-	wrote = append(wrote, index)
 
 	// The README is written once and then left alone. It is prose for a human,
 	// and rewriting it every run would churn the medium for nothing.
-	readme := filepath.Join(dir, "README.txt")
-	if _, err := os.Stat(readme); os.IsNotExist(err) {
-		if err := os.WriteFile(readme, []byte(ledger.ReplicaReadme), 0o644); err != nil {
+	if _, err := root.Lstat(path.Join(ManifestsDirName, "README.txt")); errors.Is(err, fs.ErrNotExist) {
+		if err := write("README.txt", func(w io.Writer) error {
+			_, err := io.WriteString(w, ledger.ReplicaReadme)
+			return err
+		}); err != nil {
 			return wrote, err
 		}
-		wrote = append(wrote, readme)
 	}
 
 	// The guarantee, enforced rather than merely intended: no database ever
 	// reaches a replica. If one is here, something put it here, and saying so
 	// is better than letting it sit looking authoritative.
-	if _, err := os.Stat(filepath.Join(dir, "ledger.db")); err == nil {
+	if _, err := root.Lstat(path.Join(ManifestsDirName, "ledger.db")); err == nil {
 		return wrote, fmt.Errorf(
 			"%s holds a ledger.db — a replica must never carry the database (docs/adr/0011). "+
 				"Remove it by hand; code-pantry will not, because it did not put it there",
-			dir)
+			filepath.Join(m.Root, ManifestsDirName))
 	}
 	return wrote, nil
+}
+
+// writeRooted writes one file on a medium by way of a new one beside it, so that
+// a drive pulled out mid-write keeps the old file, and a link at either name is
+// replaced rather than followed.
+func writeRooted(root *os.Root, at string, body func(io.Writer) error) error {
+	tmp := at + ".tmp"
+	if err := root.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if err = body(f); err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = root.Rename(tmp, at)
+	}
+	if err != nil {
+		root.Remove(tmp)
+	}
+	return err
 }

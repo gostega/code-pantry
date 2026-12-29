@@ -51,7 +51,7 @@ func cmdPlace(ctx context.Context, p *app.Pantry, dryRun, paths bool, only strin
 	if rep.Interrupted {
 		return fmt.Errorf("stopped before the end. What was finished is recorded, and `place` carries on from there")
 	}
-	if rep.Count("failed") > 0 || anyErr(rep.Untouched) {
+	if rep.Count("failed") > 0 || anyErr(rep.Untouched) || noCatalogue(rep.Snapshots) {
 		// Every item was still attempted. The exit code is for a script, which
 		// would otherwise take a drive with gaps in it for a complete one.
 		os.Exit(2)
@@ -62,6 +62,15 @@ func cmdPlace(ctx context.Context, p *app.Pantry, dryRun, paths bool, only strin
 func anyErr(notes []app.MediumNote) bool {
 	for _, n := range notes {
 		if n.Err {
+			return true
+		}
+	}
+	return false
+}
+
+func noCatalogue(snaps []app.ReplicaResult) bool {
+	for _, s := range snaps {
+		if s.Err != nil {
 			return true
 		}
 	}
@@ -95,17 +104,7 @@ func printPlaceSummary(p *app.Pantry, rep app.PlaceReport) {
 	for _, n := range rep.Plan.Notes {
 		fmt.Println("  note:", n)
 	}
-	for _, n := range rep.Untouched {
-		if n.Err {
-			fmt.Fprintf(os.Stderr, "  ! %s: %s\n", n.TargetID, n.Why)
-			continue
-		}
-		fmt.Printf("  %s: nothing written, because %s\n", n.TargetID, n.Why)
-		if n.Mode == target.ModeReport {
-			fmt.Printf("    to copy it by hand:\n    code-pantry place -paths -id %s | rsync -rt --modify-window=2 --files-from=- %s/ %s/\n",
-				n.TargetID, p.Settings.Base, n.Root)
-		}
-	}
+	printUntouched(p, rep.Untouched)
 	for _, s := range rep.Snapshots {
 		if s.Err != nil {
 			fmt.Fprintf(os.Stderr, "  ! %s: catalogue not written: %v\n", s.TargetID, s.Err)
@@ -157,6 +156,20 @@ func printPlaceSummary(p *app.Pantry, rep app.PlaceReport) {
 		render.Bytes(bytes))
 }
 
+func printUntouched(p *app.Pantry, notes []app.MediumNote) {
+	for _, n := range notes {
+		if n.Err {
+			fmt.Fprintf(os.Stderr, "  ! %s: %s\n", n.TargetID, n.Why)
+			continue
+		}
+		fmt.Printf("  %s: place writes nothing to it, because %s\n", n.TargetID, n.Why)
+		if n.Mode == target.ModeReport {
+			fmt.Printf("    to copy it by hand:\n    code-pantry place -paths -id %s | rsync -rt --modify-window=2 --files-from=- %s/ %s/\n",
+				n.TargetID, p.Settings.Base, n.Root)
+		}
+	}
+}
+
 func placeDryRun(p *app.Pantry, only string) error {
 	pl, err := p.PlacePlan(only)
 	if err != nil {
@@ -175,9 +188,13 @@ func placeDryRun(p *app.Pantry, only string) error {
 	for _, w := range re.NotOnShelf {
 		cannot[w.TargetID+"\x00"+w.Item] = true
 	}
+	untouched := map[string]bool{}
+	for _, n := range re.Untouched {
+		untouched[n.TargetID] = true
+	}
 	kept := pl.Wants[:0:0]
 	for _, w := range pl.Wants {
-		if !cannot[w.TargetID+"\x00"+w.Item] {
+		if !untouched[w.TargetID] && !cannot[w.TargetID+"\x00"+w.Item] {
 			kept = append(kept, w)
 		}
 	}
@@ -211,6 +228,10 @@ func placeDryRun(p *app.Pantry, only string) error {
 	}
 	for _, r := range re.Problems {
 		fmt.Fprintf(os.Stderr, "  ! %s: %s: %v\n", r.TargetID, r.Item, r.Err)
+	}
+	if len(re.Untouched) > 0 {
+		fmt.Println()
+		printUntouched(p, re.Untouched)
 	}
 	fmt.Println()
 	fmt.Println("Dry run. No medium was changed. `place` without -dry-run carries this out.")
