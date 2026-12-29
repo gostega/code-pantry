@@ -89,7 +89,7 @@ func (p *Pantry) replicate(only string) ([]ReplicaResult, error) {
 func (p *Pantry) replicateTo(m target.Marker, rows []ledger.Row, host string) ([]string, error) {
 	// Through an os.Root, like every other write to a medium: a manifests/ that
 	// is a link must not lead these files onto somebody's system disk.
-	root, err := os.OpenRoot(m.Root)
+	root, _, err := openMedium(m)
 	if err != nil {
 		return nil, err
 	}

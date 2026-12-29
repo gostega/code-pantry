@@ -279,8 +279,10 @@ func (c *copier) buildDir(it shelfItem, dst string) (dir string, fresh, exists b
 	}
 	dir = dst + digest.PartialSuffix
 	// A link here would have the item built somewhere else on the medium.
-	if fi, err := c.root.Lstat(dir); err == nil && !fi.IsDir() {
-		return "", false, false, fmt.Errorf("%s on the medium is not a folder", dir)
+	for _, d := range append([]string{"."}, it.dirs...) {
+		if fi, err := c.root.Lstat(path.Join(dir, d)); err == nil && !fi.IsDir() {
+			return "", false, false, fmt.Errorf("%s on the medium is not a folder", path.Join(dir, d))
+		}
 	}
 	return dir, true, false, nil
 }
@@ -385,10 +387,11 @@ func (c *copier) place(ctx context.Context, it shelfItem, src, dst string, recor
 	}
 	c.begin(2 * need)
 
-	if err := c.root.MkdirAll(dir, 0o755); err != nil {
-		return copied{}, err
-	}
-	for _, d := range it.dirs {
+	made := []string{} // folders that were not there before, for unbuild
+	for _, d := range append([]string{"."}, it.dirs...) {
+		if _, err := c.root.Lstat(path.Join(dir, d)); errors.Is(err, fs.ErrNotExist) {
+			made = append(made, path.Join(dir, d))
+		}
 		if err := c.root.MkdirAll(path.Join(dir, d), 0o755); err != nil {
 			return copied{}, err
 		}
@@ -414,7 +417,7 @@ func (c *copier) place(ctx context.Context, it shelfItem, src, dst string, recor
 	if !it.git {
 		if err := checkShelf(it, sums, recorded); err != nil {
 			if fresh {
-				c.unbuild(it, dir)
+				c.unbuild(todo, made, dir)
 			}
 			return copied{}, err
 		}
@@ -566,16 +569,16 @@ func checkShelf(it shelfItem, sums map[string]string, recorded ledger.Presence) 
 		"`verify --deep` checks every copy; another drive may hold a good one")
 }
 
-// unbuild takes back a new item that turned out not to be fit to keep. Only what
-// this item put there goes: anything else in the folder was there before it.
-func (c *copier) unbuild(it shelfItem, dir string) {
-	for _, f := range it.files {
+// unbuild takes back a new item that turned out not to be fit to keep: the files
+// this run wrote, and the folders it made. Anything else was there before it,
+// even where it has the same name and contents.
+func (c *copier) unbuild(wrote []shelfFile, made []string, dir string) {
+	for _, f := range wrote {
 		c.root.Remove(path.Join(dir, f.rel))
 	}
-	for i := len(it.dirs) - 1; i >= 0; i-- { // deepest last in a walk
-		c.root.Remove(path.Join(dir, it.dirs[i])) // refused unless empty
+	for i := len(made) - 1; i >= 0; i-- { // parents come first
+		c.root.Remove(made[i]) // refused unless empty
 	}
-	c.root.Remove(dir)
 }
 
 // sameName refuses an item two of whose files would be one file on this medium,

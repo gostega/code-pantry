@@ -465,6 +465,51 @@ func TestARefusedItemTakesBackOnlyItsOwnFiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(part, "blob")); err == nil {
 		t.Error("the damaged file was left behind")
 	}
+
+	// The same file, already there, was not put there by this run.
+	bad := read(t, blob)
+	fi, _ := os.Stat(blob)
+	write(t, filepath.Join(part, "blob"), bad)
+	os.Chtimes(filepath.Join(part, "blob"), fi.ModTime(), fi.ModTime())
+	place(t, p)
+	read(t, filepath.Join(part, "blob"))
+}
+
+func TestANewItemIsNotBuiltThroughALink(t *testing.T) {
+	p, base := placePantry(t)
+	write(t, filepath.Join(base, "critical-assets", "proxmox-iso", "sub", "f"), "shelf")
+	if _, err := p.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	dir := addMedium(t, p, "stick", AddTargetOptions{Labels: []string{"bootstrap"}})
+	write(t, filepath.Join(dir, "photos", "f"), "mine")
+	part := filepath.Join(dir, "critical-assets", "proxmox-iso.part")
+	if err := os.MkdirAll(part, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.Symlink("../../photos", filepath.Join(part, "sub"))
+	if r := resultFor(t, place(t, p), "proxmox-iso"); r.Action != "failed" {
+		t.Errorf("%+v, want a refusal", r)
+	}
+	if read(t, filepath.Join(dir, "photos", "f")) != "mine" {
+		t.Error("a file elsewhere on the medium was replaced through the link")
+	}
+}
+
+func TestAnEmptyMountpointIsNotTheMedium(t *testing.T) {
+	p, _ := placePantry(t)
+	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
+	m, err := target.Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(target.MarkerPath(dir)) // pulled out since its marker was read
+	if _, err := p.replicateTo(m, nil, "host"); err == nil {
+		t.Error("the catalogue was written to the folder the drive had been mounted on")
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
 }
 
 func TestTheCatalogueCannotBeLedOffTheMedium(t *testing.T) {

@@ -193,21 +193,33 @@ func offLimits(m target.Marker) *MediumNote {
 	return nil
 }
 
+// openMedium opens a medium to be written to, and reads its marker again through
+// what was opened. A drive pulled out since its marker was read leaves an empty
+// folder on the system disk that opens perfectly well.
+func openMedium(was target.Marker) (*os.Root, target.Marker, error) {
+	root, err := os.OpenRoot(was.Root)
+	if err != nil {
+		return nil, was, err
+	}
+	m, err := target.RequireIn(root)
+	if err == nil && m.CID != was.CID {
+		err = fmt.Errorf("%s now holds a different medium", was.Root)
+	}
+	if err != nil {
+		root.Close()
+		return nil, was, err
+	}
+	return root, m, nil
+}
+
 // placeOn copies the wanted items onto one medium. It returns a note when the
 // medium could not be used, or went away part way.
 func (p *Pantry) placeOn(ctx context.Context, v TargetView, wants []Want, opts PlaceOptions, rep *PlaceReport) *MediumNote {
 	// The marker is asked again here, right before writing, because that is
 	// where the safety property has to hold (AGENTS.md principle 6).
-	m, err := target.Require(v.Marker.Root)
-	if err == nil && m.CID != v.Marker.CID {
-		err = fmt.Errorf("%s now holds a different medium", v.Marker.Root)
-	}
+	root, m, err := openMedium(*v.Marker)
 	if err != nil {
 		return &MediumNote{TargetID: v.ID, Root: v.Marker.Root, Why: err.Error(), Err: true}
-	}
-	root, err := os.OpenRoot(m.Root)
-	if err != nil {
-		return &MediumNote{TargetID: v.ID, Root: m.Root, Why: err.Error(), Err: true}
 	}
 	defer root.Close()
 	reserve, _ := target.ParseSize(m.Reserve)
