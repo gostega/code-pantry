@@ -202,8 +202,8 @@ func openMedium(was target.Marker) (*os.Root, target.Marker, error) {
 		return nil, was, err
 	}
 	m, err := target.RequireIn(root)
-	if err == nil && m.CID != was.CID {
-		err = fmt.Errorf("%s now holds a different medium", was.Root)
+	if err == nil && (m.CID != was.CID || m.ID != was.ID) {
+		err = fmt.Errorf("%s no longer holds %q as it was a moment ago", was.Root, was.ID)
 	}
 	if err != nil {
 		root.Close()

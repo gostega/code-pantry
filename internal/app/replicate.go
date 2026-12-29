@@ -70,12 +70,6 @@ func (p *Pantry) replicate(only string) ([]ReplicaResult, error) {
 			// worth stating, because it is the same rule that stops an offline
 			// medium producing a deficit.
 			res.Skipped = "not attached"
-		case v.Marker.Role == target.RolePantry:
-			// ADR-0011 allows exactly one authoritative medium, and it is the
-			// one we are running from. A second is a configuration mistake
-			// that would otherwise be discovered by two ledgers disagreeing.
-			res.Err = fmt.Errorf("medium %q claims role: pantry, but the pantry is %s — "+
-				"only one medium may be authoritative (docs/adr/0011)", v.ID, p.Settings.Base)
 		case !v.Marker.Writable():
 			res.Skipped = fmt.Sprintf("mode %s", v.Marker.Mode)
 		default:
@@ -86,14 +80,22 @@ func (p *Pantry) replicate(only string) ([]ReplicaResult, error) {
 	return out, nil
 }
 
-func (p *Pantry) replicateTo(m target.Marker, rows []ledger.Row, host string) ([]string, error) {
+func (p *Pantry) replicateTo(was target.Marker, rows []ledger.Row, host string) ([]string, error) {
 	// Through an os.Root, like every other write to a medium: a manifests/ that
 	// is a link must not lead these files onto somebody's system disk.
-	root, _, err := openMedium(m)
+	// Everything below goes by the marker as it is now.
+	root, m, err := openMedium(was)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
+	if m.Role == target.RolePantry {
+		// ADR-0011 allows exactly one authoritative medium, and it is the
+		// one we are running from. A second is a configuration mistake
+		// that would otherwise be discovered by two ledgers disagreeing.
+		return nil, fmt.Errorf("medium %q claims role: pantry, but the pantry is %s — "+
+			"only one medium may be authoritative (docs/adr/0011)", m.ID, p.Settings.Base)
+	}
 	if err := root.MkdirAll(ManifestsDirName, 0o755); err != nil {
 		return nil, err
 	}

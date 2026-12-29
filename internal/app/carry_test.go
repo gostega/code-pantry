@@ -671,3 +671,38 @@ func TestPlaceCommandAsksNothing(t *testing.T) {
 		t.Errorf("an unknown medium was accepted:\n%s", out)
 	}
 }
+
+// What the marker says is asked again when the medium is opened, and that is
+// what counts.
+func TestAMarkerChangedSinceItWasReadIsTheOneThatCounts(t *testing.T) {
+	p, _ := placePantry(t)
+	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
+	was, err := target.Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := func(change func(*target.Marker)) {
+		m := was
+		change(&m)
+		os.Remove(target.MarkerPath(dir))
+		if err := target.Write(dir, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now(func(m *target.Marker) { m.ManifestScope = target.ScopeLocal })
+	if _, err := p.replicateTo(was, nil, "host"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(dir, "manifests", "ledger.yaml")); !strings.Contains(got, "scope: local") {
+		t.Errorf("the catalogue went by the old scope:\n%s", got)
+	}
+	now(func(m *target.Marker) { m.Role = target.RolePantry })
+	if _, err := p.replicateTo(was, nil, "host"); err == nil {
+		t.Error("written to a medium that now claims to be the pantry")
+	}
+	now(func(m *target.Marker) { m.ID = "renamed" })
+	if root, _, err := openMedium(was); err == nil {
+		root.Close()
+		t.Error("copies would have been recorded under a name the drive no longer has")
+	}
+}
