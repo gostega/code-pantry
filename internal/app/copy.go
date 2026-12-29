@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gostega/code-pantry/internal/digest"
+	gitdriver "github.com/gostega/code-pantry/internal/drivers/git"
 	"github.com/gostega/code-pantry/internal/ledger"
 	"github.com/gostega/code-pantry/internal/target"
 )
@@ -44,6 +45,19 @@ type copier struct {
 	tick func(phase string, n int64)
 	// begin announces how much work an item turned out to be.
 	begin func(total int64)
+	// block is the smallest piece of space the medium hands out.
+	block int64
+}
+
+// spaceFor is how much of the medium files and new folders take up, which is
+// more than their sizes: every one of them takes whole blocks.
+func (c *copier) spaceFor(files []shelfFile, folders int) int64 {
+	block := max(c.block, 1)
+	need := int64(folders) * block
+	for _, f := range files {
+		need += (f.size + block - 1) / block * block
+	}
+	return need
 }
 
 // mtimeSlack is how far apart two timestamps may be and still be the same.
@@ -157,8 +171,14 @@ func (c *copier) diff(it shelfItem, src, dir string) (todo, unsure []shelfFile, 
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			todo = append(todo, f)
+		case it.git && isRef(f.rel) && (errors.Is(err, syscall.ENOTDIR) || (err == nil && fi.IsDir())):
+			todo = append(todo, f) // makeWay deals with what is there
+		case errors.Is(err, syscall.ENOTDIR):
+			return nil, nil, fmt.Errorf("the medium has a file where %s needs a folder. Move or delete that file, and place again", at)
 		case err != nil:
 			return nil, nil, err
+		case fi.IsDir():
+			return nil, nil, fmt.Errorf("the medium has a folder where %s is now a file. Move or delete that folder, and place again", at)
 		case !fi.Mode().IsRegular():
 			return nil, nil, fmt.Errorf("%s on the medium is not a file", at)
 		case fi.Size() != f.size:
@@ -238,6 +258,71 @@ func (c *copier) currentRefs(it shelfItem, src, dir string) ([]shelfFile, error)
 	return out, err
 }
 
+func isRef(rel string) bool { return strings.HasPrefix(rel, "refs/") }
+
+// oldRefs is where a mirror on a medium keeps refs that were in the way. git
+// takes no notice of it.
+const oldRefs = "old-refs"
+
+// makeWay moves refs aside that stop newer ones from being written. A branch foo
+// that has become foo/bar leaves a file where a folder has to go, or the other
+// way round, and the mirror could never be updated again. They are moved and not
+// deleted, because deleting is not open to us here (AGENTS.md principle 4).
+func (c *copier) makeWay(it shelfItem, todo []shelfFile, dir string) error {
+	aside := func(rel string) error {
+		if err := c.root.MkdirAll(path.Join(dir, oldRefs), 0o755); err != nil {
+			return err
+		}
+		name := fmt.Sprintf("%s-%d", strings.ReplaceAll(rel, "/", "-"), time.Now().UnixNano())
+		return c.root.Rename(path.Join(dir, rel), path.Join(dir, oldRefs, name))
+	}
+	for _, f := range todo {
+		if !isRef(f.rel) {
+			continue
+		}
+		if fi, err := c.root.Lstat(path.Join(dir, f.rel)); err == nil && fi.IsDir() {
+			if err := aside(f.rel); err != nil {
+				return err
+			}
+		}
+	}
+	for _, d := range it.dirs { // parents come first
+		if !isRef(d) {
+			continue
+		}
+		if fi, err := c.root.Lstat(path.Join(dir, d)); err == nil && !fi.IsDir() {
+			if err := aside(d); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// unfinished lists what earlier runs left half written inside an item. A .part
+// file has never been a copy of anything, and starting again starts it over.
+func (c *copier) unfinished(it shelfItem, dir string) (out []string, size int64, err error) {
+	if it.single {
+		return nil, 0, nil // its folder is shared with other items
+	}
+	err = fs.WalkDir(c.root.FS(), dir, func(p string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if p != dir && d.Type().IsRegular() && digest.IsPartial(p) {
+			out = append(out, p)
+			if fi, err := d.Info(); err == nil {
+				size += fi.Size()
+			}
+		}
+		return nil
+	})
+	return out, size, err
+}
+
 func (c *copier) sameBytes(src, at string) (bool, error) {
 	a, err := os.ReadFile(src)
 	if err != nil {
@@ -310,6 +395,16 @@ func (c *copier) place(ctx context.Context, it shelfItem, src, dst string, recor
 	if exists {
 		was = "updated"
 	}
+	// First, for the room they take.
+	parts, _, err := c.unfinished(it, dir)
+	if err != nil {
+		return copied{}, err
+	}
+	for _, p := range parts {
+		if err := c.root.Remove(p); err != nil {
+			return copied{}, err
+		}
+	}
 
 	todo, unsure, err := c.diff(it, src, dir)
 	if err != nil {
@@ -378,14 +473,33 @@ func (c *copier) place(ctx context.Context, it shelfItem, src, dst string, recor
 	if err := c.sameName(it); err != nil {
 		return copied{}, err
 	}
-	var need int64
-	for _, f := range todo {
-		need += f.size
+	if it.git {
+		// A mirror has no recorded checksum to go by, so git is asked. Damage
+		// here would otherwise replace the good copy it was made from.
+		switch err := gitdriver.Check(ctx, src); {
+		case errors.Is(err, gitdriver.ErrNoGit) && fresh:
+			// Better an unchecked copy than none, where there is nothing to lose.
+		case ctx.Err() != nil:
+			return copied{}, ctx.Err()
+		case err != nil:
+			return copied{}, fmt.Errorf("the pantry's own mirror could not be shown to be sound, so it was not copied, "+
+				"and the medium keeps what it has: %w", err)
+		}
 	}
+	var size int64
+	for _, f := range todo {
+		size += f.size
+	}
+	need := c.spaceFor(todo, len(c.missingDirs(it, dir)))
 	if room := c.room(); room >= 0 && need > room {
 		return copied{}, errNoRoom{need, room}
 	}
-	c.begin(2 * need)
+	c.begin(2 * size)
+	if it.git && !fresh {
+		if err := c.makeWay(it, todo, dir); err != nil {
+			return copied{}, err
+		}
+	}
 
 	made := []string{} // folders that were not there before, for unbuild
 	for _, d := range append([]string{"."}, it.dirs...) {
@@ -423,7 +537,7 @@ func (c *copier) place(ctx context.Context, it shelfItem, src, dst string, recor
 		}
 	}
 
-	out := copied{action: was, bytes: need}
+	out := copied{action: was, bytes: size}
 	if fresh {
 		if err := c.root.MkdirAll(path.Dir(dst), 0o755); err != nil {
 			return copied{}, err
@@ -442,6 +556,9 @@ func (c *copier) place(ctx context.Context, it shelfItem, src, dst string, recor
 		}
 	}
 	c.syncDirs(dst, it)
+	if err := syncMedium(c.root); err != nil {
+		return copied{}, fmt.Errorf("the medium did not take everything it was given: %w", err)
+	}
 
 	if it.single {
 		out.sum = sums[it.files[0].rel]

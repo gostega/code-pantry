@@ -10,3 +10,5 @@ import "errors"
 func fsSpace(path string) (capacity, free int64, err error) {
 	return 0, 0, errors.New("filesystem space is not measurable on this platform")
 }
+
+func fsBlock(string) int64 { return 1 }

@@ -181,15 +181,22 @@ nothing and removes nothing, on any drive, whatever its mirror policy.
   item that doesn't fit in the free space, less the drive's `-reserve`, is
   reported and skipped.
 - **A damaged copy isn't spread.** If the pantry's own file no longer matches its
-  recorded checksum, `place` says so and leaves the drive's copy as it was.
+  recorded checksum, or `git fsck` finds fault with its mirror, `place` says so
+  and leaves the drive's copy as it was.
+- **When it says it has finished, everything is on the drive** and not in the
+  computer's memory. Ejecting the drive is still the right way to take it out.
 - A drive in mode `report` or `frozen` is never written to.
 - The exit code is 2 if anything failed. Items without room don't count as
   failures.
 
 Things worth knowing about what lands on the drive:
 
+- **An item is a folder, with its files inside.** The download for an item called
+  `jq-linux-amd64` in `group: crews` is
+  `assets/crews/jq-linux-amd64/jq-linux-amd64`.
 - **`group:` is part of the path.** An item with `group: crews` goes in
-  `source/crews/`, `assets/crews/` or `critical-assets/crews/`.
+  `source/crews/`, `assets/crews/` or `critical-assets/crews/`. If you change it,
+  `place` moves the drive's copy instead of copying it again.
 - **A `driver: git` item is a bare mirror, not a tool you can run.** It has no
   readable files until someone runs `git clone` on it. If people need the
   program itself, add a second item for its release binary.

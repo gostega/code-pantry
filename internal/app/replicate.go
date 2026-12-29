@@ -156,6 +156,11 @@ func (p *Pantry) replicateTo(was target.Marker, rows []ledger.Row, host string) 
 		}
 	}
 
+	// A drive is most likely to be pulled out now.
+	if err := syncMedium(root); err != nil {
+		return wrote, err
+	}
+
 	// The guarantee, enforced rather than merely intended: no database ever
 	// reaches a replica. If one is here, something put it here, and saying so
 	// is better than letting it sit looking authoritative.

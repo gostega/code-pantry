@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/gostega/code-pantry/internal/digest"
 	"github.com/gostega/code-pantry/internal/ledger"
 	"github.com/gostega/code-pantry/internal/model"
 	"github.com/gostega/code-pantry/internal/target"
@@ -54,6 +56,8 @@ type PlaceReport struct {
 	Untouched []MediumNote
 	// Snapshots is the catalogue written to each medium afterwards.
 	Snapshots []ReplicaResult
+	// Leftovers are unfinished copies nothing will carry on from.
+	Leftovers []Leftover
 	// Interrupted is set when the run was cancelled part way.
 	Interrupted bool
 }
@@ -222,13 +226,16 @@ func (p *Pantry) placeOn(ctx context.Context, v TargetView, wants []Want, opts P
 		return &MediumNote{TargetID: v.ID, Root: v.Marker.Root, Why: err.Error(), Err: true}
 	}
 	defer root.Close()
+	if note := offLimits(m); note != nil {
+		return note // changed since the plan was made
+	}
 	reserve, _ := target.ParseSize(m.Reserve)
 
 	for _, w := range wants {
 		if ctx.Err() != nil {
 			return nil
 		}
-		r := p.placeOne(ctx, root, reserve, w, opts.Progress)
+		r := p.placeOne(ctx, root, reserve, w, wants, opts.Progress)
 		if ctx.Err() != nil && r.Err != nil {
 			return nil // stopped, not failed: the next run carries on from here
 		}
@@ -245,10 +252,11 @@ func (p *Pantry) placeOn(ctx context.Context, v TargetView, wants []Want, opts P
 			}
 		}
 	}
+	rep.Leftovers = append(rep.Leftovers, leftovers(root, m.ID, wants)...)
 	return nil
 }
 
-func (p *Pantry) placeOne(ctx context.Context, root *os.Root, reserve int64, w Want, progress func(PlaceProgress)) (r PlaceResult) {
+func (p *Pantry) placeOne(ctx context.Context, root *os.Root, reserve int64, w Want, wants []Want, progress func(PlaceProgress)) (r PlaceResult) {
 	start := time.Now()
 	r = PlaceResult{TargetID: w.TargetID, Item: w.Item}
 	defer func() { r.Duration = time.Since(start) }()
@@ -279,10 +287,21 @@ func (p *Pantry) placeOne(ctx context.Context, root *os.Root, reserve int64, w W
 		r.Note = fmt.Sprintf("left out %s, which is not a file or points at nothing", s)
 	}
 
+	from, moved := p.movedFrom(root, w, wants)
+	if moved {
+		if err := p.move(root, from, w); err != nil {
+			return fail(fmt.Errorf("moving it from %s: %w", from, err))
+		}
+		r.Note = "moved from " + from
+	} else if from != "" {
+		r.Note = "the medium also has it at " + from + ", where it used to belong. Delete that one by hand"
+	}
+
 	var mu sync.Mutex // small files are written several at a time
 	pr := PlaceProgress{TargetID: w.TargetID, Item: w.Item}
 	c := &copier{
-		root: root,
+		root:  root,
+		block: fsBlock(root.Name()),
 		room: func() int64 {
 			capacity, free, err := fsSpace(root.Name())
 			if err != nil || capacity == 0 {
@@ -318,12 +337,104 @@ func (p *Pantry) placeOne(ctx context.Context, root *os.Root, reserve int64, w W
 	}
 	r.Action, r.Bytes = done.action, done.bytes
 	if done.action == "held" {
+		if moved {
+			r.Action = "updated"
+		}
 		return r // the look before planning has already recorded it
 	}
 	if err := p.recordPlaced(root.Name(), w, it.git, done.sum); err != nil {
 		r.Note = "copied, but the ledger could not be updated: " + err.Error() + ". `scan` will record it"
 	}
 	return r
+}
+
+// movedFrom is where a medium has an item that now belongs somewhere else, after
+// its group or class was changed. moved says whether it can simply be moved
+// there: copying it again would take twice the room, and leave a copy behind
+// that nothing knows about.
+func (p *Pantry) movedFrom(root *os.Root, w Want, wants []Want) (from string, moved bool) {
+	rec, known := p.Store.PresenceAt(w.CID, w.TargetID)
+	from = filepath.ToSlash(rec.Path)
+	if !known || from == "" || from == filepath.ToSlash(w.RelPath) || !filepath.IsLocal(from) || reserved(from) {
+		return "", false
+	}
+	if _, err := root.Lstat(from); err != nil {
+		return "", false
+	}
+	for _, o := range wants { // somebody else's place now, or around it
+		at := filepath.ToSlash(o.RelPath)
+		if o.CID != w.CID && (at == from || hasPrefixDir(at, from) || hasPrefixDir(from, at)) {
+			return "", false
+		}
+	}
+	if _, err := root.Lstat(w.RelPath); !errors.Is(err, fs.ErrNotExist) || hasPrefixDir(filepath.ToSlash(w.RelPath), from) {
+		return from, false
+	}
+	return from, true
+}
+
+func (p *Pantry) move(root *os.Root, from string, w Want) error {
+	if err := root.MkdirAll(filepath.Dir(w.RelPath), 0o755); err != nil {
+		return err
+	}
+	if err := root.Rename(from, w.RelPath); err != nil {
+		return err
+	}
+	rec, _ := p.Store.PresenceAt(w.CID, w.TargetID)
+	rec.Path = w.RelPath
+	if err := p.Store.RecordPresence(rec); err != nil {
+		return err
+	}
+	return syncMedium(root)
+}
+
+// Leftover is an unfinished copy on a medium that no run will carry on from.
+type Leftover struct {
+	TargetID string
+	Path     string // from the top of the medium
+	Bytes    int64
+}
+
+// leftovers finds unfinished copies of things the medium is no longer to have.
+// They are only named: what they belong to is a guess.
+func leftovers(root *os.Root, id string, wants []Want) []Leftover {
+	mine := map[string]bool{}
+	for _, w := range wants {
+		at := filepath.ToSlash(w.RelPath)
+		mine[at], mine[at+digest.PartialSuffix] = true, true
+	}
+	var out []Leftover
+	for _, class := range []model.StorageClass{model.ClassSource, model.ClassAssets, model.ClassCritical} {
+		fs.WalkDir(root.FS(), class.Dir(), func(at string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil // looking is all this does
+			}
+			if mine[at] {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if !digest.IsPartial(at) {
+				return nil
+			}
+			l := Leftover{TargetID: id, Path: at}
+			fs.WalkDir(root.FS(), at, func(_ string, d fs.DirEntry, err error) error {
+				if err == nil && d.Type().IsRegular() {
+					if fi, err := d.Info(); err == nil {
+						l.Bytes += fi.Size()
+					}
+				}
+				return nil
+			})
+			out = append(out, l)
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		})
+	}
+	return out
 }
 
 // recordPlaced writes the new copy into the ledger as it was read from the
@@ -434,7 +545,7 @@ func (p *Pantry) Rehearse(pl Plan) (Rehearsal, error) {
 			out.Untouched = append(out.Untouched, MediumNote{TargetID: v.ID, Root: v.Marker.Root, Why: err.Error(), Err: true})
 			continue
 		}
-		c := &copier{root: root}
+		c := &copier{root: root, block: fsBlock(v.Marker.Root)}
 		room := int64(-1)
 		if capacity, free, err := fsSpace(v.Marker.Root); err == nil && capacity > 0 {
 			reserve, _ := target.ParseSize(v.Marker.Reserve)
@@ -455,10 +566,22 @@ func (p *Pantry) Rehearse(pl Plan) (Rehearsal, error) {
 			var todo, unsure []shelfFile
 			var dirs []string
 			var dir string
+			from, moved := p.movedFrom(root, w, wants)
+			at := filepath.ToSlash(w.RelPath)
+			if moved {
+				at = from
+			}
 			if err == nil {
 				// Where place would build it, so that what an interrupted run
 				// has already finished is not counted again.
-				dir, _, _, err = c.buildDir(it, filepath.ToSlash(w.RelPath))
+				dir, _, _, err = c.buildDir(it, at)
+			}
+			if err == nil {
+				// place clears these away before it needs the room.
+				var spare int64
+				if _, spare, err = c.unfinished(it, dir); room >= 0 {
+					room += spare
+				}
 			}
 			if err == nil {
 				todo, unsure, err = c.diff(it, src, dir)
@@ -469,24 +592,23 @@ func (p *Pantry) Rehearse(pl Plan) (Rehearsal, error) {
 			if err == nil {
 				err = c.sameName(it)
 			}
-			if it.git {
-				dirs = c.missingDirs(it, dir)
-			}
+			dirs = c.missingDirs(it, dir)
 			if err != nil {
 				out.Problems = append(out.Problems, PlaceResult{TargetID: v.ID, Item: w.Item, Action: "failed", Err: err})
 				continue
 			}
-			var need int64
+			var size int64
 			for _, f := range todo {
-				need += f.size
+				size += f.size
 			}
+			need := c.spaceFor(todo, len(dirs))
 			switch {
 			case room >= 0 && need > room:
 				out.NoRoom = append(out.NoRoom, PlaceResult{TargetID: v.ID, Item: w.Item, Action: "no-room", Bytes: need,
 					Note: fmt.Sprintf("needs %s, and there would be room for %s", model.Bytes(need), model.Bytes(room))})
 				continue
-			case w.Held && len(todo)+len(unsure)+len(dirs) > 0:
-				w.SizeBytes = need
+			case w.Held && (moved || len(todo)+len(unsure) > 0 || (it.git && len(dirs) > 0)):
+				w.SizeBytes = size
 				out.Updates = append(out.Updates, w)
 			}
 			if room >= 0 {

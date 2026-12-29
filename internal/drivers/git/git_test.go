@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -141,4 +142,41 @@ func contains(haystack, needle string) bool {
 		}
 		return false
 	})()
+}
+
+func TestCheckTellsDamageFromBadStyle(t *testing.T) {
+	src := upstream(t)
+	dest := filepath.Join(t.TempDir(), "m.git")
+	if r := Sync(context.Background(), src, dest); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	if err := Check(context.Background(), dest); err != nil {
+		t.Fatalf("a sound mirror: %v", err)
+	}
+	git := func(in string, args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Stdin = dest, strings.NewReader(in)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	// A commit with no space before the date, as old tools wrote them. fsck
+	// exits 1 for it, and it has been in the project for years.
+	tree := git("", "rev-parse", "main^{tree}")
+	odd := git("tree "+tree+"\nauthor A <a@e>1 +0000\ncommitter A <a@e> 1 +0000\n\nodd\n",
+		"hash-object", "-t", "commit", "-w", "--stdin", "--literally")
+	git("", "update-ref", "refs/heads/odd", odd)
+	if err := Check(context.Background(), dest); err != nil {
+		t.Errorf("bad style is not damage: %v", err)
+	}
+	loose := filepath.Join(dest, "objects", odd[:2], odd[2:])
+	os.Chmod(loose, 0o644)
+	if err := os.WriteFile(loose, []byte("rot"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(context.Background(), dest); err == nil {
+		t.Error("a rotten object passed")
+	}
 }

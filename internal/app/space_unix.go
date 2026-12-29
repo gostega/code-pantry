@@ -17,3 +17,13 @@ func fsSpace(path string) (capacity, free int64, err error) {
 	bsize := int64(st.Bsize)
 	return int64(st.Blocks) * bsize, int64(st.Bavail) * bsize, nil
 }
+
+// fsBlock is the smallest piece of space the filesystem under path hands out. A
+// 2 KB file on a large exFAT stick takes 128 KiB.
+func fsBlock(path string) int64 {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil || st.Bsize <= 0 {
+		return 1
+	}
+	return int64(st.Bsize)
+}
