@@ -1,7 +1,8 @@
 package app
 
 import (
-	"github.com/gostega/code-pantry/internal/model"
+	"context"
+
 	"github.com/gostega/code-pantry/internal/target"
 )
 
@@ -15,10 +16,8 @@ type PreviewRow struct {
 // Preview answers "if I plug this medium in right now, what changes?" for one
 // medium, with the destructive half first (TASK-29).
 //
-// It is computed FROM Plan() — the same placement resolution sync and mirror
-// use — so it cannot drift from what would actually happen. It touches no
-// network and it changes nothing: the fit arithmetic against free space is
-// presentation over the plan, not a second resolver.
+// It is Plan and Rehearse, the same as `place -dry-run`, so it cannot drift from
+// what would actually happen. It touches no network and it changes nothing.
 type Preview struct {
 	TargetID string
 	Online   bool
@@ -30,8 +29,16 @@ type Preview struct {
 	// armed: nothing will touch it, but it is worth knowing about.
 	Flagged []PreviewRow
 
-	// CopyOn is what would be written, and Skipped what would not fit against
-	// the medium's free space less its reserve.
+	// Blind is why it could not be told what is extra on a mirror. Nothing would
+	// be removed then, which is not the same as nothing being there to remove.
+	Blind string
+	// LeftHere stays on a mirror although it is not called for, and why.
+	LeftHere []string
+	// Untouched is why nothing would be written at all, when nothing would.
+	Untouched string
+
+	// CopyOn is what would be written, and Skipped what could not be: it would
+	// not fit in the free space less the reserve, or is not there to copy.
 	CopyOn  []PreviewRow
 	Skipped []PreviewRow
 
@@ -73,57 +80,71 @@ func (p *Pantry) PreviewAttach(targetID string) (Preview, error) {
 	if err != nil {
 		return pv, err
 	}
-
-	for _, e := range pl.Extras {
-		if e.TargetID != targetID {
-			continue
+	pl = pl.On(targetID)
+	re, err := p.Rehearse(context.Background(), pl)
+	if err != nil {
+		return pv, err
+	}
+	for _, n := range re.Untouched {
+		pv.Untouched = n.Why
+	}
+	for _, e := range Grouped(re.Remove) {
+		pv.Removals = append(pv.Removals, extraRow(e))
+	}
+	flagged := pl.Extras
+	for _, n := range re.Mirrors {
+		flagged = n.Flagged
+		pv.LeftHere = n.Left
+		if n.Blind != nil {
+			pv.Blind = n.Blind.Error()
 		}
-		row := PreviewRow{Item: e.Item, SizeBytes: e.SizeBytes, Why: e.RelPath}
-		if e.WouldRemove {
-			pv.Removals = append(pv.Removals, row)
-		} else {
-			pv.Flagged = append(pv.Flagged, row)
+	}
+	for _, e := range Grouped(flagged) {
+		if !e.WouldRemove {
+			pv.Flagged = append(pv.Flagged, extraRow(e))
 		}
 	}
 
-	// Fit is judged against measured free space, in the order place copies in.
-	// Removals do not count as room: nothing carries them out yet, so counting
-	// them would promise copies that place then has no space for.
-	free := int64(-1)
-	if cap, f, err := fsSpace(view.Marker.Root); err == nil && cap > 0 {
-		free = f
-	} else if !view.SpaceSeen.IsZero() {
-		free = view.FreeBytes
+	cannot := map[string]bool{}
+	for _, r := range re.NoRoom {
+		cannot[r.Item] = true
+		pv.Skipped = append(pv.Skipped, PreviewRow{Item: r.Item, SizeBytes: r.Bytes, Why: r.Note})
 	}
-	room := int64(-1)
-	if free >= 0 {
-		pv.FreeBefore = free
-		room = free - pv.ReserveBytes
+	for _, r := range re.Problems {
+		cannot[r.Item] = true
+		pv.Skipped = append(pv.Skipped, PreviewRow{Item: r.Item, Why: r.Err.Error()})
 	}
-
+	for _, w := range re.NotOnShelf {
+		cannot[w.Item] = true
+		pv.Skipped = append(pv.Skipped, PreviewRow{Item: w.Item, Why: "not in the pantry yet"})
+	}
+	updating := map[string]bool{}
+	for _, w := range re.Updates {
+		updating[w.Item] = true
+		pv.CopyOn = append(pv.CopyOn, PreviewRow{Item: w.Item, SizeBytes: w.SizeBytes, Why: "differs from the pantry's"})
+	}
 	for _, w := range inCopyOrder(pl.Wants) {
-		if w.TargetID != targetID {
-			continue
-		}
-		if w.Held {
+		switch {
+		case pv.Untouched != "" || cannot[w.Item] || updating[w.Item]:
+		case w.Held:
 			pv.LeftAlone++
 			pv.LeftAloneBytes += w.SizeBytes
-			continue
+		default:
+			pv.CopyOn = append(pv.CopyOn, PreviewRow{Item: w.Item, SizeBytes: w.SizeBytes, Why: w.Reason})
 		}
-		row := PreviewRow{Item: w.Item, SizeBytes: w.SizeBytes, Why: w.Reason}
-		if room >= 0 && w.SizeBytes > room {
-			row.Why = "no room: needs " + model.Bytes(w.SizeBytes) + " against " + model.Bytes(room) + " left"
-			pv.Skipped = append(pv.Skipped, row)
-			continue
-		}
-		if room >= 0 {
-			room -= w.SizeBytes
-		}
-		pv.CopyOn = append(pv.CopyOn, row)
 	}
 
+	if capacity, free, err := fsSpace(view.Marker.Root); err == nil && capacity > 0 {
+		pv.FreeBefore = free
+	} else if !view.SpaceSeen.IsZero() {
+		pv.FreeBefore = view.FreeBytes
+	}
 	if pv.FreeBefore >= 0 {
-		pv.FreeAfter = room + pv.ReserveBytes
+		pv.FreeAfter = max(pv.FreeBefore-re.Writes[targetID]+re.Frees[targetID], 0)
 	}
 	return pv, nil
+}
+
+func extraRow(e Extra) PreviewRow {
+	return PreviewRow{Item: e.Item, SizeBytes: e.SizeBytes, Why: e.RelPath}
 }

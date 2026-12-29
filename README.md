@@ -153,7 +153,11 @@ code-pantry -where '' target set /media/you/FIELDKIT1     # clear the rule again
   `kind`, `class`, `storage_class`, `size`, `name`, `group`, `priority`,
   `labels`. Write it with `==`, `!=`, `<`, `<=`, `>`, `>=`, `"x" in labels`,
   `&&`, `||`, `!` and parentheses. Sizes take units: `size < 1G`.
+- **For a master drive that takes everything:** `-where 'size >= 0'`. There is no
+  label called `all`.
 - An item can also name drives itself with `pin: [fieldkit1]`.
+
+If nothing in the inventory matches a drive's policy, `place` says so.
 
 `target set` changes only the flags you give it, keeps the drive's identity,
 and asks before it writes, like `target add`; `-yes` says you have decided.
@@ -168,8 +172,9 @@ code-pantry place                       # copy it
 code-pantry place -id fieldkit1         # one drive only, with or without -dry-run
 ```
 
-`place` copies what each attached drive takes and doesn't already hold. It asks
-nothing and removes nothing, on any drive, whatever its mirror policy.
+`place` copies what each attached drive takes and doesn't already hold. It never
+asks anything. It removes nothing either, unless the drive is a
+[hard mirror](#a-drive-that-holds-exactly-this).
 
 - **Every file is read back from the drive** and compared before it counts, so a
   stick that takes bytes and loses them is caught while you still have it in
@@ -177,7 +182,8 @@ nothing and removes nothing, on any drive, whatever its mirror policy.
   is rewritten.
 - **You can stop it,** or lose power. A new item is built under a name ending in
   `.code-pantry.part` and renamed when it is whole, and the next `place` carries on
-  from there. A `.part` file of your own is left alone.
+  from there. A `.part` file of your own is left alone, except on a hard mirror,
+  which keeps nothing extra.
 - **What could never be made again goes first,** in case the drive fills up. An
   item that doesn't fit in the free space, less the drive's `-reserve`, is
   reported and skipped.
@@ -190,6 +196,37 @@ nothing and removes nothing, on any drive, whatever its mirror policy.
 - A drive in mode `report` or `frozen` is never written to.
 - The exit code is 2 if anything failed. Items without room don't count as
   failures.
+
+### A drive that holds exactly this
+
+```sh
+code-pantry -fill mirror -mirror hard target set /media/you/FIELDKIT1
+code-pantry place -dry-run -id fieldkit1      # what would go, before anything does
+code-pantry place -id fieldkit1
+```
+
+**A hard mirror deletes everything on the drive that its policy doesn't call for,**
+including files code-pantry never put there, and it never asks. Setting it is the
+moment to think; `place -dry-run` is the way to see what it means. With
+`-mirror soft` the same things are listed and stay.
+
+- **What goes:** anything else on the drive, items its policy no longer takes, and
+  old versions the pantry has dropped.
+- **What stays:** the drive's marker, `manifests/`, code-pantry's own `README.txt`,
+  and folders an operating system makes for itself, such as
+  `System Volume Information`.
+- **Copying comes first,** so nothing goes before its replacement has landed. What
+  didn't fit is tried again once the extras have gone.
+- **The pantry losing a file doesn't cost you the drive's copy.** If the pantry's
+  copy of an item is missing, damaged or changed since it was recorded, the
+  drive keeps what it has of that item.
+- **If `place` can't tell what is extra, it removes nothing** and says why: the
+  policy matches no item, the pantry or your home folder is inside the drive, or
+  a wanted folder is a link.
+- Another disk mounted inside the drive, or a folder that is a pantry medium of
+  its own, is left alone.
+
+### Reading a drive
 
 **Whoever is handed the drive** opens `manifests/index.html` on it. A `README.txt`
 at the top of the drive says so, unless the drive has one of its own. The page
@@ -246,6 +283,6 @@ scan sees that it is right again. A new version added beside the old one needs n
 accepting, whether `sync`, `make stage` or you put it there, because `scan` can
 tell that the recorded files are still intact.
 
-Not built yet: removing extras from a hard mirror, topping a drive up, acting
+Not built yet: topping a drive up, acting
 when a drive is plugged in, the claim audit, `pressure-plan`,
 and the served web UI.

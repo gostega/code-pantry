@@ -346,6 +346,15 @@ type PlanExtra struct {
 	RelPath     string
 	SizeBytes   int64
 	WouldRemove bool
+	Files       int
+	OnlyCopy    bool
+}
+
+func inIt(files int) string {
+	if files < 2 {
+		return ""
+	}
+	return fmt.Sprintf("  (%d files)", files)
 }
 
 // PlanShortfall is an item that cannot reach the number of copies it asks for.
@@ -439,23 +448,25 @@ func Plan(w io.Writer, wants []PlanRow, extras []PlanExtra, short []PlanShortfal
 		if len(removing) > 0 {
 			var total int64
 			fmt.Fprintf(w, "\nWOULD REMOVE — %d item(s)\n\n", len(removing))
-			fmt.Fprintln(w, "  These media are armed as hard mirrors. On attach they delete anything")
-			fmt.Fprintln(w, "  policy does not call for, with no confirmation — that is what arming")
-			fmt.Fprintln(w, "  them meant. Change it in the medium's own .code-pantry-target.")
-			fmt.Fprintln(w, "  This build does not carry removals out yet: `place` only copies.")
+			fmt.Fprintln(w, "  These media are armed as hard mirrors: `place` deletes whatever their policy")
+			fmt.Fprintln(w, "  does not call for, and asks nothing. That is what arming them meant. To stop")
+			fmt.Fprintln(w, "  it: code-pantry target set <mountpoint> -mirror soft")
 			fmt.Fprintln(w)
 			for _, e := range removing {
 				total += e.SizeBytes
-				fmt.Fprintf(w, "  ✗ %-14s %-28s %9s   %s\n",
-					e.TargetID, truncate(e.Item, 28), Bytes(e.SizeBytes), e.RelPath)
+				fmt.Fprintf(w, "  ✗ %-14s %-28s %9s   %s%s\n",
+					e.TargetID, truncate(e.Item, 28), Bytes(e.SizeBytes), e.RelPath, inIt(e.Files))
+				if e.OnlyCopy {
+					fmt.Fprintln(w, "      the only copy the ledger knows of")
+				}
 			}
 			fmt.Fprintf(w, "\n  %s would be deleted\n", Bytes(total))
 		}
 		if len(flagging) > 0 {
 			fmt.Fprintf(w, "\nEXTRAS, FLAGGED ONLY — %d item(s)\n\n", len(flagging))
 			for _, e := range flagging {
-				fmt.Fprintf(w, "  ? %-14s %-28s %9s   %s\n",
-					e.TargetID, truncate(e.Item, 28), Bytes(e.SizeBytes), e.RelPath)
+				fmt.Fprintf(w, "  ? %-14s %-28s %9s   %s%s\n",
+					e.TargetID, truncate(e.Item, 28), Bytes(e.SizeBytes), e.RelPath, inIt(e.Files))
 			}
 		}
 	}

@@ -57,8 +57,9 @@ Commands:
                with its recorded copies; never touches any bytes
   export       write the self-contained static index
   place        copy onto each attached medium what its policy calls for, and
-               check every file by reading it back. Removes nothing. -id <medium>
-               does one medium; -dry-run shows what would be copied, and why;
+               check every file by reading it back. From a medium armed as a hard
+               mirror, remove everything else. -id <medium> does one medium;
+               -dry-run shows what would be copied and removed, and why;
                -paths -id <medium> prints just the paths, for rsync --files-from
   verify       re-read what is on the shelf and check it against the ledger
   replicate    write the ledger snapshot onto attached media (the catalogue,
@@ -75,7 +76,8 @@ Flags:
   -label       human label for a medium
   -mode        auto | prompt | manual | report | frozen
   -fill        policy | top-up | mirror
-  -mirror      soft | hard   (only with -fill mirror)
+  -mirror      soft | hard   (only with -fill mirror). hard deletes whatever
+               the medium's policy does not call for, and never asks
   -accepts     item labels this medium takes, comma-separated: an item whose
                labels: list names any of them is taken
   -where       rule for what it takes, e.g. "group == crews && size < 1G".

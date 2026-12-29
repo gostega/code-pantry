@@ -328,6 +328,16 @@ copies than any medium will accept.
 - **soft** — extras are flagged, never removed.
 - **hard** — extras are deleted, silently.
 
+An extra is anything on the medium that its policy does not call for, whether or
+not the ledger has ever seen it, and old versions inside an item that stays. The
+marker, `manifests/` and the folders operating systems make for themselves are
+never extras.
+
+A mirror that cannot tell what is extra removes nothing, and says so. "Nothing to
+remove" and "cannot tell" are never the same output. The pantry's own loss is not
+an instruction: where its copy of an item is missing, damaged or changed since it
+was recorded, the medium keeps what it has of that item.
+
 ### The arming principle *(Q9 — a load-bearing requirement)*
 
 > **The confirmation happens when you configure the medium, not when you use it.**

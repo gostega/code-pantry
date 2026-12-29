@@ -417,7 +417,7 @@ func (m Model) planView() string {
 			if !e.WouldRemove {
 				continue
 			}
-			b.WriteString(styAlarm.Render(fmt.Sprintf("  ✗   %-16s %-26s %10s  armed hard mirror would delete",
+			b.WriteString(styAlarm.Render(fmt.Sprintf("  ✗   %-16s %-26s %10s  armed hard mirror deletes this",
 				trunc(e.TargetID, 16), trunc(e.Item, 26), model.Bytes(e.SizeBytes))))
 			b.WriteString("\n")
 		}
@@ -433,6 +433,8 @@ func (m Model) planView() string {
 	b.WriteString(styMuted.Render("  → attached, would copy now   · waiting on a medium that is not here"))
 	b.WriteString("\n")
 	b.WriteString(styMuted.Render("  Nothing here has happened. Carrying a plan out is a separate step."))
+	b.WriteString("\n")
+	b.WriteString(styMuted.Render("  Extras here are only those the ledger has recorded. The attach preview looks at the drive itself."))
 	return b.String()
 }
 
@@ -456,6 +458,16 @@ func (m Model) previewView() string {
 		return styBox.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
 	}
 
+	if pv.Untouched != "" {
+		lines = append(lines, styWait.Render("Nothing would be written or removed: "+pv.Untouched), "")
+	}
+	if pv.Blind != "" {
+		lines = append(lines, styAlarm.Render("CANNOT TELL WHAT IS EXTRA, so nothing would be removed:"),
+			styAlarm.Render("  "+pv.Blind), "")
+	}
+	for _, l := range pv.LeftHere {
+		lines = append(lines, styWait.Render("  stays, though not called for: "+l))
+	}
 	if len(pv.Removals) > 0 {
 		lines = append(lines, styAlarm.Render("WOULD REMOVE — armed hard mirror, unattended:"))
 		for _, r := range pv.Removals {
@@ -480,14 +492,14 @@ func (m Model) previewView() string {
 		lines = append(lines, "")
 	}
 	if len(pv.Skipped) > 0 {
-		lines = append(lines, styWait.Render("SKIPPED FOR WANT OF ROOM:"))
+		lines = append(lines, styWait.Render("COULD NOT BE COPIED:"))
 		for _, s := range pv.Skipped {
 			lines = append(lines, styWait.Render(fmt.Sprintf("  · %-30s %10s", trunc(s.Item, 30), bytesOf(s.SizeBytes)))+
 				styMuted.Render("  "+s.Why))
 		}
 		lines = append(lines, "")
 	}
-	if len(pv.Removals) == 0 && len(pv.CopyOn) == 0 && len(pv.Skipped) == 0 && len(pv.Flagged) == 0 {
+	if len(pv.Removals) == 0 && len(pv.CopyOn) == 0 && len(pv.Skipped) == 0 && len(pv.Flagged) == 0 && pv.Blind == "" && pv.Untouched == "" {
 		lines = append(lines, styKeep.Render("Nothing would change. The medium already holds what its policy asks for."), "")
 	}
 	if pv.LeftAlone > 0 {
