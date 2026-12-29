@@ -190,7 +190,8 @@ nothing and removes nothing, on any drive, whatever its mirror policy.
 - The exit code is 2 if anything failed. Items without room don't count as
   failures.
 
-**Whoever is handed the drive** opens `manifests/index.html` on it. The page
+**Whoever is handed the drive** opens `manifests/index.html` on it. A `README.txt`
+at the top of the drive says so, unless the drive has one of its own. The page
 starts with that drive: its label, when `place` last left nothing missing on it,
 and each item there with its version, folder and file names. `ledger.yaml` beside
 it says the same as text. Give a drive a `-label` its readers will recognise.

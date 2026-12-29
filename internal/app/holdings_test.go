@@ -107,3 +107,17 @@ func TestOnlyACompletePlaceBringsADriveUpToDate(t *testing.T) {
 		t.Error("a run that left nothing out did not count")
 	}
 }
+
+func TestTheTopOfADriveSaysWhereToLook(t *testing.T) {
+	p, _ := placePantry(t)
+	dir := addMedium(t, p, "stick", AddTargetOptions{Labels: []string{"bootstrap"}})
+	own := addMedium(t, p, "own", AddTargetOptions{Labels: []string{"bootstrap"}})
+	write(t, filepath.Join(own, "README.txt"), "my notes")
+	place(t, p)
+	if got := read(t, filepath.Join(dir, "README.txt")); !strings.Contains(got, "manifests/index.html") {
+		t.Errorf("%q", got)
+	}
+	if read(t, filepath.Join(own, "README.txt")) != "my notes" {
+		t.Error("somebody's own README was replaced")
+	}
+}

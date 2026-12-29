@@ -178,6 +178,17 @@ func (p *Pantry) replicateTo(was target.Marker, rows []ledger.Row, host string) 
 	// The guarantee, enforced rather than merely intended: no database ever
 	// reaches a replica. If one is here, something put it here, and saying so
 	// is better than letting it sit looking authoritative.
+	// And one line at the top of the drive, where somebody handed it looks first.
+	// A README.txt that is already there is somebody's own, and stays.
+	if _, err := root.Lstat(SignpostName); errors.Is(err, fs.ErrNotExist) {
+		if err := writeRooted(root, SignpostName, func(w io.Writer) error {
+			_, err := io.WriteString(w, Signpost)
+			return err
+		}); err != nil {
+			return wrote, err
+		}
+		wrote = append(wrote, filepath.Join(m.Root, SignpostName))
+	}
 	if _, err := root.Lstat(path.Join(ManifestsDirName, "ledger.db")); err == nil {
 		return wrote, fmt.Errorf(
 			"%s holds a ledger.db — a replica must never carry the database (docs/adr/0011). "+
@@ -186,6 +197,18 @@ func (p *Pantry) replicateTo(was target.Marker, rows []ledger.Row, host string) 
 	}
 	return wrote, nil
 }
+
+// SignpostName and Signpost are the note at the top of a drive.
+const (
+	SignpostName = "README.txt"
+	Signpost     = `To see what is on this drive, which versions, and where to find each one,
+open this file in a web browser:
+
+    manifests/index.html
+
+manifests/ledger.yaml says the same as plain text.
+`
+)
 
 // writeRooted writes one file on a medium by way of a new one beside it, so that
 // a drive pulled out mid-write keeps the old file, and a link at either name is
