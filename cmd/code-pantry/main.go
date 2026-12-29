@@ -38,7 +38,9 @@ Commands:
   (none)       open the interactive view — the four panes below, live
   init         create the pantry root and its directories
   status       what is on the shelf, and what needs deciding
-  scan         walk the pantry and find unknown commitments of disk space
+  scan         walk the pantry and find unknown commitments of disk space, and
+               files that have changed since they were recorded. -accept <item>
+               says a change was yours
   sync         fetch or refresh what the inventory asks for
   list         one line per item
   discovered   unreviewed items found by the last scan
@@ -85,6 +87,7 @@ Flags:
   -yes         skip the confirmation for target add, target set and forget
   -paths       with place -id: print only that medium's planned paths
   -dry-run     with place: print the plan and change no medium
+  -accept      with scan: this item's changed bytes are the right ones
   -deep        with verify: check everything, ignoring tiers and the hash limit
 
 A medium with no .code-pantry-target marker is never written to. That is the
@@ -130,6 +133,7 @@ func run() error {
 		assumeYes = flag.Bool("yes", false, "skip the confirmation for target add, target set and forget")
 		dryRun    = flag.Bool("dry-run", false, "with place: print the plan and change no medium")
 		paths     = flag.Bool("paths", false, "with place and -id: print only the planned paths for that medium")
+		accept    = flag.String("accept", "", "with scan: record this item's changed bytes as the right ones")
 		deep      = flag.Bool("deep", false, "verify everything, ignoring the tier schedule and hash limit")
 	)
 	// A mistyped flag gets one line, not the whole usage text with the reason
@@ -230,7 +234,7 @@ func run() error {
 	case "status":
 		return cmdStatus(p)
 	case "scan":
-		return cmdScan(p)
+		return cmdScan(p, *accept)
 	case "sync":
 		return cmdSync(ctx, p, *item)
 	case "list":
@@ -398,9 +402,15 @@ func printConfig(w io.Writer, p *app.Pantry) {
 	fmt.Fprintf(w, "  ledger    %s   (not relocatable — docs/adr/0002)\n", p.LedgerDB())
 }
 
-func cmdScan(p *app.Pantry) error {
+func cmdScan(p *app.Pantry, accept string) error {
 	if _, err := p.Reconcile(); err != nil {
 		return err
+	}
+	if accept != "" {
+		if _, ok := p.Store.FindByName(accept); !ok {
+			return fmt.Errorf("no item called %q — `list` shows their names", accept)
+		}
+		p.Accept = accept
 	}
 	res, err := p.Scan()
 	if err != nil {
@@ -447,7 +457,48 @@ func cmdScan(p *app.Pantry) error {
 	render.Misplacements(os.Stdout, res.MisplacementViews())
 	fmt.Println()
 	printDiscoveries(res)
-	return p.Flush()
+	changed := append(res.Changed, sw.Changed...)
+	printChanged(p, changed)
+	if err := p.Flush(); err != nil {
+		return err
+	}
+	if len(changed) > 0 {
+		// As with verify: this usually runs under a timer, and a unit that
+		// failed is seen where a line in its log is not.
+		os.Exit(2)
+	}
+	return nil
+}
+
+// printChanged reports copies that are no longer what the ledger recorded. Last,
+// so that it is what is left on the screen.
+func printChanged(p *app.Pantry, changed []app.Changed) {
+	if len(changed) == 0 {
+		return
+	}
+	fmt.Printf("\n  ✗ %d COPY/COPIES HAVE CHANGED SINCE THEY WERE RECORDED\n\n", len(changed))
+	for _, c := range changed {
+		where := "in the pantry"
+		if c.TargetID != p.LocalTargetID {
+			where = "on " + c.TargetID
+		}
+		fmt.Printf("  %s, %s at %s\n", c.Item, where, c.Path)
+		fmt.Printf("    was  %9s  %s\n", render.Bytes(c.RecordedSize), c.Recorded)
+		found := c.Found
+		if found == "" {
+			found = "not read: it is over the hash limit, and the size is wrong"
+		}
+		fmt.Printf("    now  %9s  %s\n", render.Bytes(c.NowSize), found)
+		if c.TargetID != p.LocalTargetID {
+			fmt.Println("    `place` puts back the pantry's copy.")
+		} else {
+			fmt.Printf("    If you changed it yourself: code-pantry scan -accept %s\n", c.Item)
+		}
+		fmt.Println()
+	}
+	fmt.Println("  The ledger keeps what it had. `place` will not copy a changed file from the")
+	fmt.Println("  pantry to any drive. If you did not change it, it is damaged: look for a good")
+	fmt.Println("  copy on another drive before accepting anything.")
 }
 
 func cmdSync(ctx context.Context, p *app.Pantry, item string) error {
@@ -478,9 +529,11 @@ func cmdSync(ctx context.Context, p *app.Pantry, item string) error {
 	for _, s := range res.Skipped {
 		fmt.Printf("  %-10s %s\n", "skipped", s)
 	}
-	if _, err := p.Scan(); err != nil {
+	scanned, err := p.Scan()
+	if err != nil {
 		return err
 	}
+	printChanged(p, scanned.Changed)
 	return p.Flush()
 }
 

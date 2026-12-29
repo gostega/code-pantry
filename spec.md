@@ -398,6 +398,12 @@ deliberately do not care about. Ignore rules match by path (`recursive: true`) o
 by `sha256`, and **each carries a `reason`**. Ignored files stay known, just
 unflagged.
 
+**A scan is not a decision.** It never replaces a recorded checksum with whatever
+it finds: that would make a damaged file the correct one, and `place` would then
+carry it onto the media that exist to survive it. A checksum moves on when the
+recorded files are provably still there with others added, when the new one is the
+one declared in the inventory, or when a person says `scan -accept <item>`.
+
 > `scan` should not merely find files. It should identify **unknown commitments of
 > disk space**. *(Q7)*
 

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSingleFileItemKeepsTheFilesOwnSum(t *testing.T) {
@@ -91,5 +92,33 @@ func TestNormaliseAcceptsBothSpellingsAndRefusesTheRest(t *testing.T) {
 	}
 	if got, err := Normalise(""); err != nil || got != "" {
 		t.Errorf(`Normalise("") = %q, %v; an undeclared checksum is not an error`, got, err)
+	}
+}
+
+func TestHoldsFindsTheRecordedFilesAmongNewerOnes(t *testing.T) {
+	at := func(n int) time.Time { return time.Unix(int64(n), 0) }
+	a := NamedSum{Name: "z", SHA256: strings.Repeat("a", 64), Mod: at(1)}
+	b := NamedSum{Name: "m", SHA256: strings.Repeat("b", 64), Mod: at(2)}
+	c := NamedSum{Name: "a", SHA256: strings.Repeat("c", 64), Mod: at(3)}
+	bad := a
+	bad.SHA256 = strings.Repeat("d", 64)
+	for name, tc := range map[string]struct {
+		files    []NamedSum
+		recorded []NamedSum
+		want     bool
+	}{
+		"unchanged":           {[]NamedSum{a, b}, []NamedSum{a, b}, true},
+		"one added":           {[]NamedSum{c, b, a}, []NamedSum{a, b}, true},
+		"two added to one":    {[]NamedSum{c, b, a}, []NamedSum{a}, true},
+		"one gone":            {[]NamedSum{a}, []NamedSum{a, b}, false},
+		"damaged":             {[]NamedSum{bad}, []NamedSum{a}, false},
+		"damaged, with a new": {[]NamedSum{bad, b}, []NamedSum{a}, false},
+	} {
+		if got := Holds(tc.files, OfFiles(tc.recorded)); got != tc.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if Holds(nil, "") {
+		t.Error("nothing at all proves nothing")
 	}
 }

@@ -26,6 +26,8 @@ type SweepResult struct {
 	// Unseen is attached media that could not be looked at, by id. What the
 	// ledger has for them may be out of date.
 	Unseen map[string]error
+	// Changed is copies whose bytes are no longer the ones recorded.
+	Changed []Changed
 	// Media is one line per checked medium: how many inventoried items were
 	// found on it, and where it looked. A medium with copies in the wrong
 	// place must not read the same as a medium that is simply empty.
@@ -87,12 +89,13 @@ func (p *Pantry) sweep(only string) (SweepResult, error) {
 				continue
 			}
 		}
-		n, forgotten, errs := p.sweepOne(*v.Marker, items)
-		out.Media = append(out.Media, MediumSweep{ID: v.ID, Root: v.Marker.Root, Found: n, Looked: looked(p, v.ID, items)})
+		got := p.sweepOne(*v.Marker, items)
+		out.Media = append(out.Media, MediumSweep{ID: v.ID, Root: v.Marker.Root, Found: got.Confirmed, Looked: looked(p, v.ID, items)})
 		out.Checked = append(out.Checked, v.ID)
-		out.Confirmed += n
-		out.Forgotten += forgotten
-		out.Errors = append(out.Errors, errs...)
+		out.Confirmed += got.Confirmed
+		out.Forgotten += got.Forgotten
+		out.Changed = append(out.Changed, got.Changed...)
+		out.Errors = append(out.Errors, got.Errors...)
 	}
 	return out, nil
 }
@@ -133,16 +136,15 @@ func lastSeen(v TargetView) string {
 // drive on every run is a cost nobody asked for. What this answers is narrower
 // and is the question the ledger needs: of the things we think are here, which
 // actually are?
-func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (int, int, []error) {
+func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (out SweepResult) {
 	root, targetID := medium.Root, medium.ID
-	var errs []error
-	confirmed, forgotten := 0, 0
 
 	// Everything the ledger currently believes is on this medium, so that a
 	// copy which has gone is noticed rather than merely not re-confirmed.
 	recorded, err := p.Store.PresenceOn(targetID)
 	if err != nil {
-		return 0, 0, []error{err}
+		out.Errors = append(out.Errors, err)
+		return out
 	}
 	paths := map[string]string{} // cid -> relative path to look at
 	for _, pr := range recorded {
@@ -158,11 +160,13 @@ func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (int, int, [
 	// because ADR-0003 keeps the tool out of that file. Identity lives in the
 	// ledger, so the lookup has to go through it; using the item's own cid here
 	// would record presence against an identity nothing else refers to.
+	names := map[string]string{}
 	for _, it := range items {
 		cid, ok := p.Store.FindByName(it.Name)
 		if !ok {
 			continue
 		}
+		names[cid] = it.Name
 		if _, seen := paths[cid]; !seen {
 			paths[cid] = it.RelPath()
 		}
@@ -178,7 +182,7 @@ func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (int, int, [
 		// lives on a disk somebody else could have handed us.
 		full, ok := containedJoin(root, rel)
 		if !ok {
-			errs = append(errs, fmt.Errorf("refusing to look outside %s for %q", root, rel))
+			out.Errors = append(out.Errors, fmt.Errorf("refusing to look outside %s for %q", root, rel))
 			continue
 		}
 		size, err := sizeOf(full)
@@ -189,8 +193,7 @@ func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (int, int, [
 			}
 			// Re-checksumming every file on every attached drive is not
 			// something anyone will wait for. An unchanged size keeps the sum
-			// we already have; a changed one drops it, because a stale
-			// checksum is worse than none — `verify` is what proves bytes.
+			// we already have; `verify` is what proves bytes.
 			if size == sizes[cid] {
 				pr.SHA256 = sums[cid]
 			} else if p.Settings.Scan.HashLimitBytes == 0 || size <= p.Settings.Scan.HashLimitBytes {
@@ -200,14 +203,19 @@ func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (int, int, [
 			}
 			// The same bytes as the pantry's are the same version, however they
 			// got here.
-			if shelf, ok := p.Store.PresenceAt(cid, p.LocalTargetID); ok && pr.SHA256 != "" && pr.SHA256 == shelf.SHA256 {
+			shelf, _ := p.Store.PresenceAt(cid, p.LocalTargetID)
+			if pr.SHA256 != "" && pr.SHA256 == shelf.SHA256 {
 				pr.Version = shelf.Version
 			}
-			if err := p.Store.RecordPresence(pr); err != nil {
-				errs = append(errs, err)
+			changed, err := p.observe(names[cid], seen{at: pr, full: full, git: isBareRepo(full), trusted: shelf.SHA256, expect: shelf.SizeBytes})
+			if err != nil {
+				out.Errors = append(out.Errors, err)
 				continue
 			}
-			confirmed++
+			if changed != nil {
+				out.Changed = append(out.Changed, *changed)
+			}
+			out.Confirmed++
 		case errors.Is(err, fs.ErrNotExist):
 			// The medium is in front of us and the bytes are not on it. This
 			// is the one case that clears a copy.
@@ -216,23 +224,24 @@ func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (int, int, [
 				// folder it was mounted on. Asked again for each one, because it
 				// can happen at any point, and once is enough to stop.
 				if m, err := target.Read(root); err != nil || m.CID != medium.CID {
-					return confirmed, forgotten, append(errs, fmt.Errorf(
+					out.Errors = append(out.Errors, fmt.Errorf(
 						"%s went away while it was being looked at. What the ledger had for it is kept", targetID))
+					return out
 				}
 				if err := p.Store.ForgetPresence(cid, targetID); err != nil {
-					errs = append(errs, err)
+					out.Errors = append(out.Errors, err)
 					continue
 				}
-				forgotten++
+				out.Forgotten++
 			}
 		default:
 			// One failure never fails the run (AGENTS.md principle 7). A
 			// permission error on one path is not a reason to declare a whole
 			// drive empty, so the copy is left recorded.
-			errs = append(errs, err)
+			out.Errors = append(out.Errors, err)
 		}
 	}
-	return confirmed, forgotten, errs
+	return out
 }
 
 // containedJoin joins rel onto root and refuses anything that escapes it.

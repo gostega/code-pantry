@@ -177,6 +177,7 @@ func TestAnInterruptedCopyIsNotHeldAndCarriesOn(t *testing.T) {
 	// Both over smallFile, so they are written one after the other.
 	write(t, filepath.Join(item, "a-first"), strings.Repeat("a", 2<<20))
 	write(t, filepath.Join(item, "blob"), strings.Repeat("b", 3<<20))
+	p.Accept = "proxmox-iso"
 	if _, err := p.Scan(); err != nil {
 		t.Fatal(err)
 	}
@@ -567,8 +568,8 @@ func TestAMediumPulledOutWhileBeingLookedAtKeepsItsRecord(t *testing.T) {
 	}
 	for _, now := range []string{t.TempDir(), other} {
 		m.Root = now
-		if _, forgotten, errs := p.sweepOne(m, p.Inventory.Items()); forgotten != 0 || len(errs) != 1 {
-			t.Errorf("forgot %d copies that are still on the drive, errors %v", forgotten, errs)
+		if got := p.sweepOne(m, p.Inventory.Items()); got.Forgotten != 0 || len(got.Errors) != 1 {
+			t.Errorf("forgot %d copies that are still on the drive, errors %v", got.Forgotten, got.Errors)
 		}
 	}
 	if got, _ := p.Store.PresenceOn("stick"); len(got) != 3 {
