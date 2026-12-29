@@ -207,7 +207,7 @@ func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (out SweepRe
 			if pr.SHA256 != "" && pr.SHA256 == shelf.SHA256 {
 				pr.Version = shelf.Version
 			}
-			changed, err := p.observe(names[cid], seen{at: pr, full: full, git: isBareRepo(full), trusted: shelf.SHA256, expect: shelf.SizeBytes})
+			changed, err := p.observe(names[cid], seen{at: pr, full: full, assumed: size == sizes[cid], git: isBareRepo(full), trusted: shelf.SHA256, expect: shelf.SizeBytes})
 			if err != nil {
 				out.Errors = append(out.Errors, err)
 				continue

@@ -330,7 +330,9 @@ func (p *Pantry) placeOne(ctx context.Context, root *os.Root, reserve int64, w W
 
 	var mu sync.Mutex // small files are written several at a time
 	pr := PlaceProgress{TargetID: w.TargetID, Item: w.Item}
+	on, _ := p.Store.PresenceAt(w.CID, w.TargetID)
 	c := &copier{
+		doubt: on.VerifyResult.Bad(),
 		root:  root,
 		block: fsBlock(root.Name()),
 		room: func() int64 {

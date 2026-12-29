@@ -21,7 +21,10 @@ type Changed struct {
 type seen struct {
 	at   ledger.Presence
 	full string // where it is on this machine
-	git  bool
+	// assumed is set when the checksum is the recorded one, carried over because
+	// the size is the same. Nothing has been read, so nothing has been proved.
+	assumed bool
+	git     bool
 	// files is the sum of each file, when the caller has it.
 	files []digest.NamedSum
 	// trusted is a checksum that settles the matter when the copy has it: the
@@ -62,7 +65,7 @@ func (p *Pantry) observe(item string, s seen) (*Changed, error) {
 	}
 	switch {
 	case s.at.SHA256 == had.SHA256:
-		if err := p.Store.RecordPresence(s.at); err != nil || !had.VerifyResult.Bad() {
+		if err := p.Store.RecordPresence(s.at); err != nil || s.assumed || !had.VerifyResult.Bad() {
 			return nil, err
 		}
 		return nil, p.Store.RecordVerification(s.at.CID, s.at.TargetID, ledger.VerifyOK, now)

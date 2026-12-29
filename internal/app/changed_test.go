@@ -182,3 +182,31 @@ func TestSyncingANewReleaseIsNotReportedAsDamage(t *testing.T) {
 		t.Errorf("the recorded checksum does not cover both versions: %+v", v.Bad)
 	}
 }
+
+// Looking at a drive reads names and sizes. That is no answer to a verify that
+// read the bytes and found them wrong.
+func TestADamagedDriveCopyStaysMarkedUntilItIsMended(t *testing.T) {
+	p, _ := placePantry(t)
+	dir := addMedium(t, p, "stick", AddTargetOptions{Labels: []string{"bootstrap"}})
+	place(t, p)
+	on := filepath.Join(dir, "critical-assets", "proxmox-iso", "blob")
+	good := read(t, on)
+	fi, _ := os.Stat(on)
+	write(t, on, "ROT!"+good[4:])
+	os.Chtimes(on, fi.ModTime(), fi.ModTime())
+	cid, _ := p.Store.FindByName("proxmox-iso")
+	marked := func() bool { pr, _ := p.Store.PresenceAt(cid, "stick"); return pr.VerifyResult.Bad() }
+
+	if v, _ := p.Verify(VerifyOptions{Deep: true}); len(v.Bad) != 1 {
+		t.Fatalf("%+v", v.Bad)
+	}
+	if _, err := p.Sweep(); err != nil || !marked() {
+		t.Errorf("a look at the drive cleared what verify had found (%v)", err)
+	}
+	if r := resultFor(t, place(t, p), "proxmox-iso"); r.Action != "updated" || read(t, on) != good {
+		t.Errorf("place should mend it: %+v", r)
+	}
+	if marked() {
+		t.Error("mended, and still marked")
+	}
+}

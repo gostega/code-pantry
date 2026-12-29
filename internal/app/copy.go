@@ -36,7 +36,10 @@ import (
 //   - A new item is built under a .part name and renamed in when it is whole, so
 //     an interrupted copy is never mistaken for a held one.
 type copier struct {
-	root *os.Root
+	// doubt is set for an item verify has found damaged on the medium: size and
+	// date say nothing then, so every file is read.
+	doubt bool
+	root  *os.Root
 	// room is how many bytes may still be written, asked for each item because
 	// the answer changes with every one. Negative means it cannot be measured.
 	room func() int64
@@ -199,7 +202,7 @@ func (c *copier) diff(it shelfItem, src, dir string) (todo, unsure []shelfFile, 
 			if !same {
 				todo = append(todo, f)
 			}
-		case fi.ModTime().Sub(f.mod).Abs() > mtimeSlack:
+		case fi.ModTime().Sub(f.mod).Abs() > mtimeSlack || (c.doubt && !it.git):
 			unsure = append(unsure, f)
 		}
 	}
