@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -512,11 +511,7 @@ func TestTheRehearsalKnowsWhatPlaceWouldDo(t *testing.T) {
 	write(t, part, strings.Repeat("a", 2<<20))
 	fi, _ := os.Stat(filepath.Join(base, "critical-assets", "proxmox-iso", "a"))
 	os.Chtimes(part, fi.ModTime(), fi.ModTime())
-	_, free, err := fsSpace(dir)
-	if err != nil || free <= 0 {
-		t.Skip("cannot measure this filesystem")
-	}
-	reserve := fmt.Sprintf("%dK", (free-(5<<19))>>10) // room for 2.5 MiB
+	reserve := "900T" // no room for anything, so that it says how much it needs
 	if _, _, err := p.SetTarget(dir, TargetChange{Reserve: &reserve}); err != nil {
 		t.Fatal(err)
 	}
@@ -528,10 +523,8 @@ func TestTheRehearsalKnowsWhatPlaceWouldDo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range re.NoRoom {
-		if n.TargetID == "stick" {
-			t.Errorf("only 1 MiB is left to write, and there is room: %+v", n)
-		}
+	if len(re.NoRoom) != 1 || re.NoRoom[0].Bytes != 1<<20 {
+		t.Errorf("only 1 MiB is left to write: %+v", re.NoRoom)
 	}
 	if len(re.Untouched) != 1 || re.Untouched[0].TargetID != "still" {
 		t.Errorf("a frozen medium is not something place would write to: %+v", re.Untouched)
