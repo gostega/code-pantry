@@ -50,10 +50,7 @@ func (p *Pantry) replicate(only string) ([]ReplicaResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	host, err := os.Hostname()
-	if err != nil || host == "" {
-		host = "unknown"
-	}
+	host := hostname()
 
 	var out []ReplicaResult
 	for _, v := range views {
@@ -117,12 +114,29 @@ func (p *Pantry) replicateTo(was target.Marker, rows []ledger.Row, host string) 
 		}
 	}
 
+	here, err := p.here(m.ID, scoped, host)
+	if err != nil {
+		return nil, err
+	}
+	if host == "" {
+		host = "unknown"
+	}
 	meta := ledger.SnapshotMeta{
+		Label: m.Label, Filled: here.Filled, Files: map[string][]string{},
 		SourceMachine: host,
 		TargetID:      m.ID,
 		Generation:    p.Store.Generation(),
 		Scope:         string(m.ManifestScope),
 		PantryPath:    p.Settings.Base,
+	}
+
+	for cid, h := range here.Files {
+		for _, f := range h.Files {
+			meta.Files[cid] = append(meta.Files[cid], f.Name)
+		}
+		if h.More > 0 {
+			meta.Files[cid] = append(meta.Files[cid], fmt.Sprintf("… and %d more", h.More))
+		}
 	}
 
 	var wrote []string
@@ -140,7 +154,7 @@ func (p *Pantry) replicateTo(was target.Marker, rows []ledger.Row, host string) 
 		return wrote, err
 	}
 	if err := write("index.html", func(w io.Writer) error {
-		return render.HTML(w, scoped, ledger.Summarise(scoped), p.Store.Generation())
+		return render.HTML(w, scoped, ledger.Summarise(scoped), p.Store.Generation(), here)
 	}); err != nil {
 		return wrote, err
 	}

@@ -309,3 +309,37 @@ func TestANewChecksumStillReplacesTheOldOne(t *testing.T) {
 		t.Errorf("sha256 = %q, want new", got)
 	}
 }
+
+// A pantry made by an older build has to go on opening.
+func TestALedgerFromBeforeVersionsOpensAndGainsThem(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.UpsertTarget("T", "stick", "", "/x", true)
+	s.RecordPresence(Presence{CID: "C", TargetID: "stick", Path: "assets/x", SizeBytes: 5, SHA256: "abc"})
+	for _, q := range []string{"ALTER TABLE presence DROP COLUMN version", "ALTER TABLE targets DROP COLUMN filled_at"} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if pr, ok := s.PresenceAt("C", "stick"); !ok || pr.SHA256 != "abc" || pr.Version != "" {
+		t.Errorf("the recorded copy did not survive: %+v", pr)
+	}
+	if err := s.SetVersion("C", "stick", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordFilled("stick", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if tg, _, _ := s.TargetByID("stick"); tg.FilledAt.IsZero() {
+		t.Error("the new column does not hold a date")
+	}
+}

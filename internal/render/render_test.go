@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gostega/code-pantry/internal/ledger"
 	"github.com/gostega/code-pantry/internal/model"
@@ -125,7 +126,7 @@ func TestHTMLIsSelfContained(t *testing.T) {
 			ledger.Presence{TargetID: "local", TargetOnline: true}),
 	}
 	var b bytes.Buffer
-	if err := HTML(&b, rows, ledger.Summarise(rows), 7); err != nil {
+	if err := HTML(&b, rows, ledger.Summarise(rows), 7, Here{ID: "local", Pantry: true}); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
@@ -160,7 +161,7 @@ func TestHTMLNamesTheBuildThatWroteIt(t *testing.T) {
 			ledger.Presence{TargetID: "local", TargetOnline: true}),
 	}
 	var b bytes.Buffer
-	if err := HTML(&b, rows, ledger.Summarise(rows), 3); err != nil {
+	if err := HTML(&b, rows, ledger.Summarise(rows), 3, Here{ID: "local", Pantry: true}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(b.String(), "code-pantry v0.2.0-rc1") {
@@ -174,7 +175,7 @@ func TestHTMLEscapesItemNames(t *testing.T) {
 	r := row(`<script>alert(1)</script>`, model.RecoverabilityUnknown, 1,
 		ledger.Presence{TargetID: "l", TargetOnline: true})
 	var b bytes.Buffer
-	if err := HTML(&b, []ledger.Row{r}, ledger.Summarise([]ledger.Row{r}), 1); err != nil {
+	if err := HTML(&b, []ledger.Row{r}, ledger.Summarise([]ledger.Row{r}), 1, Here{ID: "l"}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(b.String(), "<script>alert") {
@@ -245,5 +246,54 @@ func TestDevicesPrintsBandsAsCharacters(t *testing.T) {
 	}
 	if strings.Contains(out, "\x1b[") {
 		t.Error("the printed form must carry no colour escapes at all")
+	}
+}
+
+// GitHub issue 1: a crew member handed a stick needs the file, its version and
+// where it is on that stick, and to know which stick it is and how old.
+func TestADrivesPageIsAboutThatDrive(t *testing.T) {
+	jq := row("jq", model.FullyRecoverable, 2_000_000,
+		ledger.Presence{TargetID: "fieldkit1", Path: "assets/crews/jq", Version: "jq-1.7.1", TargetOnline: true},
+		ledger.Presence{TargetID: "local", Path: "assets/crews/jq", Version: "jq-1.8.1", TargetOnline: true})
+	jq.CID = "J"
+	maps := row("maps", model.NotRecoverable, 5_000_000,
+		ledger.Presence{TargetID: "local", Path: "critical-assets/maps", TargetOnline: true})
+	rows := []ledger.Row{jq, maps}
+	here := Here{ID: "fieldkit1", Name: "Truck stick (fieldkit1)", PantryID: "local",
+		Names:   map[string]string{"local": "the pantry (on office-pc)", "fieldkit1": "Truck stick (fieldkit1)"},
+		Files:   map[string]Holding{"J": {Files: []File{{Name: "jq-linux-amd64", Size: "2 MB"}}, More: 3}},
+		Missing: []string{"maps"},
+	}
+	page := func(h Here) string {
+		var b bytes.Buffer
+		if err := HTML(&b, rows, ledger.Summarise(rows), 1, h); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	out := page(here)
+	for _, want := range []string{
+		"<h1>Truck stick (fieldkit1)</h1>", "Not recorded as brought up to date",
+		"Meant for this drive, and not on it: maps.",
+		"assets/crews/jq/", "jq-linux-amd64", "and 3 more", "jq-1.7.1",
+		"The pantry had jq-1.8.1", "the pantry (on office-pc)", "can be remade",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the page does not say %q", want)
+		}
+	}
+	for _, wrong := range []string{"DISPOSABLE", "free space"} {
+		if strings.Contains(out, wrong) {
+			t.Errorf("a drive's page gives its reader the keeper's advice: %q", wrong)
+		}
+	}
+	held, _, _ := strings.Cut(out, "Everything the pantry holds")
+	if strings.Contains(held, "critical-assets/maps") {
+		t.Error("something that is not on the drive is listed as on it")
+	}
+
+	here.Filled, here.Missing = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC), nil
+	if out := page(here); !strings.Contains(out, "Last brought up to date 2026-12-01.") || strings.Contains(out, "Meant for this drive") {
+		t.Error("a complete drive does not say when it was completed")
 	}
 }

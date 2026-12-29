@@ -366,6 +366,12 @@ not only what is on it. The value of carrying a ledger is knowing what you do
 that exemption a hard mirror deletes the manifests it has just written, every
 run.
 
+A replica's `index.html` is written for whoever is holding the medium, not for
+the pantry's keeper. It opens with this medium: which one it is, when `place`
+last left nothing missing on it, what was meant for it and is not there, and each
+item's version, folder and file names. The date a list was written is not the
+date a medium was filled, and only the second one says whether it is stale.
+
 ### Absent ≠ missing
 
 An offline target's items are `PRESENT-ELSEWHERE`, with a last-seen date and the

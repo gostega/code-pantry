@@ -190,6 +190,14 @@ nothing and removes nothing, on any drive, whatever its mirror policy.
 - The exit code is 2 if anything failed. Items without room don't count as
   failures.
 
+**Whoever is handed the drive** opens `manifests/index.html` on it. The page
+starts with that drive: its label, when `place` last left nothing missing on it,
+and each item there with its version, folder and file names. `ledger.yaml` beside
+it says the same as text. Give a drive a `-label` its readers will recognise.
+Versions come from the release tag, or from a mirror's latest tag and commit
+date, and fill in on the next `sync` and `scan`; an item from any other URL has
+its file names and no version.
+
 Things worth knowing about what lands on the drive:
 
 - **An item is a folder, with its files inside.** The download for an item called

@@ -27,6 +27,12 @@ type Presence struct {
 	LastSeen     time.Time
 	TargetOnline bool
 
+	// Version is what these bytes are called upstream: a release's tag, or for a
+	// git mirror its latest tag and commit date. It belongs to the copy and not
+	// to the item because two copies of one item can be different versions, and
+	// "which one is on this stick" is the question. Empty means not known.
+	Version string
+
 	// VerifiedAt is when the bytes were last actually re-read and hashed, and
 	// VerifyResult what came of it. Distinct from LastSeen on purpose: seeing
 	// that a file is still there is not the same as knowing it still says what
@@ -206,6 +212,10 @@ func migrate(db *sql.DB) error {
 		{"targets", "capacity_bytes", "INTEGER NOT NULL DEFAULT 0"},
 		{"targets", "free_bytes", "INTEGER NOT NULL DEFAULT 0"},
 		{"targets", "space_seen", "TEXT NOT NULL DEFAULT ''"},
+		{"presence", "version", "TEXT NOT NULL DEFAULT ''"},
+		// When place last left nothing missing on the medium. Not the date its
+		// catalogue was written, which every scan moves on (GitHub issue 1).
+		{"targets", "filled_at", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		has, err := hasColumn(db, m.table, m.column)
 		if err != nil {
@@ -292,16 +302,27 @@ func (s *Store) FindByName(name string) (string, bool) {
 // is no checksum" would quietly strip the sums off the largest and least
 // replaceable items in the pantry. Keeping last-known-good state per item is the
 // failure model spec.md §10 asks for.
+//
+// A version is kept the same way, but only while the size is unchanged: bytes
+// that have become something else are no longer the version they were.
 func (s *Store) RecordPresence(p Presence) error {
 	_, err := s.db.Exec(`
-INSERT INTO presence (cid,target_id,path,size_bytes,sha256,last_seen)
-VALUES (?,?,?,?,?,?)
+INSERT INTO presence (cid,target_id,path,size_bytes,sha256,version,last_seen)
+VALUES (?,?,?,?,?,?,?)
 ON CONFLICT(cid,target_id) DO UPDATE SET
   path=excluded.path, size_bytes=excluded.size_bytes,
   sha256=CASE WHEN excluded.sha256 = '' THEN presence.sha256 ELSE excluded.sha256 END,
+  version=CASE WHEN excluded.version = '' AND excluded.size_bytes = presence.size_bytes
+               THEN presence.version ELSE excluded.version END,
   last_seen=excluded.last_seen`,
-		p.CID, p.TargetID, p.Path, p.SizeBytes, p.SHA256,
+		p.CID, p.TargetID, p.Path, p.SizeBytes, p.SHA256, p.Version,
 		time.Now().UTC().Format(stamp))
+	return err
+}
+
+// SetVersion says which version a copy is, including that nobody knows.
+func (s *Store) SetVersion(cid, targetID, version string) error {
+	_, err := s.db.Exec(`UPDATE presence SET version=? WHERE cid=? AND target_id=?`, version, cid, targetID)
 	return err
 }
 
@@ -315,9 +336,9 @@ func (s *Store) PresenceAt(cid, targetID string) (Presence, bool) {
 	var seen string
 	var verified, result string
 	err := s.db.QueryRow(`
-SELECT cid,target_id,path,size_bytes,sha256,last_seen,verified_at,verify_result
+SELECT cid,target_id,path,size_bytes,sha256,last_seen,verified_at,verify_result,version
 FROM presence WHERE cid = ? AND target_id = ?`, cid, targetID).
-		Scan(&p.CID, &p.TargetID, &p.Path, &p.SizeBytes, &p.SHA256, &seen, &verified, &result)
+		Scan(&p.CID, &p.TargetID, &p.Path, &p.SizeBytes, &p.SHA256, &seen, &verified, &result, &p.Version)
 	if err != nil {
 		return Presence{}, false
 	}
@@ -458,7 +479,7 @@ func (s *Store) ForgetItem(cid string) error {
 // PresenceOn returns every recorded copy on one target.
 func (s *Store) PresenceOn(targetID string) ([]Presence, error) {
 	rows, err := s.db.Query(
-		`SELECT cid,target_id,path,size_bytes,sha256,last_seen,verified_at,verify_result
+		`SELECT cid,target_id,path,size_bytes,sha256,last_seen,verified_at,verify_result,version
 FROM presence WHERE target_id=? ORDER BY cid`,
 		targetID)
 	if err != nil {
@@ -470,7 +491,7 @@ FROM presence WHERE target_id=? ORDER BY cid`,
 		var p Presence
 		var seen, verified, result string
 		if err := rows.Scan(&p.CID, &p.TargetID, &p.Path, &p.SizeBytes, &p.SHA256,
-			&seen, &verified, &result); err != nil {
+			&seen, &verified, &result, &p.Version); err != nil {
 			return nil, err
 		}
 		p.LastSeen, _ = time.Parse(stamp, seen)
@@ -532,6 +553,10 @@ type Target struct {
 	CapacityBytes int64
 	FreeBytes     int64
 	SpaceSeen     time.Time
+
+	// FilledAt is when place last finished with everything the plan wanted on
+	// the medium being on it. Zero means it never has.
+	FilledAt time.Time
 }
 
 // Targets returns every medium the ledger has ever seen, ordered by id.
@@ -541,7 +566,7 @@ type Target struct {
 // currently mounted would answer a question nobody asked.
 func (s *Store) Targets() ([]Target, error) {
 	rows, err := s.db.Query(`SELECT cid,id,label,root,online,last_seen,
-       capacity_bytes,free_bytes,space_seen FROM targets ORDER BY id`)
+       capacity_bytes,free_bytes,space_seen,filled_at FROM targets ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -550,10 +575,13 @@ func (s *Store) Targets() ([]Target, error) {
 	for rows.Next() {
 		var t Target
 		var online int
-		var seen, spaceSeen string
+		var seen, spaceSeen, filled string
 		if err := rows.Scan(&t.CID, &t.ID, &t.Label, &t.Root, &online, &seen,
-			&t.CapacityBytes, &t.FreeBytes, &spaceSeen); err != nil {
+			&t.CapacityBytes, &t.FreeBytes, &spaceSeen, &filled); err != nil {
 			return nil, err
+		}
+		if filled != "" {
+			t.FilledAt, _ = time.Parse(stamp, filled)
 		}
 		t.Online = online == 1
 		t.LastSeen, _ = time.Parse(stamp, seen)
@@ -575,15 +603,21 @@ func (s *Store) RecordTargetSpace(id string, capacity, free int64) error {
 	return err
 }
 
+// RecordFilled notes that a medium now holds everything it was meant to.
+func (s *Store) RecordFilled(id string, when time.Time) error {
+	_, err := s.db.Exec(`UPDATE targets SET filled_at=? WHERE id=?`, when.UTC().Format(stamp), id)
+	return err
+}
+
 // TargetByID looks a medium up by the id in its marker file.
 func (s *Store) TargetByID(id string) (Target, bool, error) {
 	var t Target
 	var online int
-	var seen, spaceSeen string
+	var seen, spaceSeen, filled string
 	err := s.db.QueryRow(`SELECT cid,id,label,root,online,last_seen,
-       capacity_bytes,free_bytes,space_seen FROM targets WHERE id=?`, id).
+       capacity_bytes,free_bytes,space_seen,filled_at FROM targets WHERE id=?`, id).
 		Scan(&t.CID, &t.ID, &t.Label, &t.Root, &online, &seen,
-			&t.CapacityBytes, &t.FreeBytes, &spaceSeen)
+			&t.CapacityBytes, &t.FreeBytes, &spaceSeen, &filled)
 	if err == sql.ErrNoRows {
 		return t, false, nil
 	}
@@ -594,6 +628,9 @@ func (s *Store) TargetByID(id string) (Target, bool, error) {
 	t.LastSeen, _ = time.Parse(stamp, seen)
 	if spaceSeen != "" {
 		t.SpaceSeen, _ = time.Parse(stamp, spaceSeen)
+	}
+	if filled != "" {
+		t.FilledAt, _ = time.Parse(stamp, filled)
 	}
 	return t, true, nil
 }
@@ -661,7 +698,7 @@ FROM items ORDER BY cid`)
 func (s *Store) attachPresence(items []Row) ([]Row, error) {
 	rows, err := s.db.Query(`
 SELECT p.cid, p.target_id, p.path, p.size_bytes, p.sha256, p.last_seen,
-       p.verified_at, p.verify_result, COALESCE(t.online, 0)
+       p.verified_at, p.verify_result, p.version, COALESCE(t.online, 0)
 FROM presence p LEFT JOIN targets t ON t.id = p.target_id
 ORDER BY p.target_id`)
 	if err != nil {
@@ -675,7 +712,7 @@ ORDER BY p.target_id`)
 		var seen, verified, result string
 		var online int
 		if err := rows.Scan(&p.CID, &p.TargetID, &p.Path, &p.SizeBytes,
-			&p.SHA256, &seen, &verified, &result, &online); err != nil {
+			&p.SHA256, &seen, &verified, &result, &p.Version, &online); err != nil {
 			return nil, err
 		}
 		p.LastSeen, _ = time.Parse(stamp, seen)

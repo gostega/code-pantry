@@ -175,6 +175,11 @@ func (p *Pantry) Place(ctx context.Context, opts PlaceOptions) (PlaceReport, err
 			rep.Untouched = append(rep.Untouched, *note)
 			continue
 		}
+		if ctx.Err() == nil && complete(rep.Results, v.ID) {
+			if err := p.Store.RecordFilled(v.ID, time.Now()); err != nil {
+				return rep, err
+			}
+		}
 		// The catalogue is rewritten even after a cancel: it is small, and a
 		// drive about to be pulled should describe what is now on it.
 		snaps, err := p.replicate(v.ID)
@@ -230,6 +235,16 @@ var flushMedium = func(at string) error {
 	}
 	defer root.Close()
 	return syncMedium(root)
+}
+
+// complete reports whether every item wanted on a medium is on it.
+func complete(results []PlaceResult, id string) bool {
+	for _, r := range results {
+		if r.TargetID == id && r.Action != "copied" && r.Action != "updated" && r.Action != "held" {
+			return false
+		}
+	}
+	return true
 }
 
 // placeOn copies the wanted items onto one medium. It returns a note when the
@@ -352,14 +367,18 @@ func (p *Pantry) placeOne(ctx context.Context, root *os.Root, reserve int64, w W
 		return fail(err)
 	}
 	r.Action, r.Bytes = done.action, done.bytes
-	if done.action == "held" {
-		if moved {
-			r.Action = "updated"
-		}
-		return r // the look before planning has already recorded it
+	switch {
+	case done.action != "held":
+		err = p.recordPlaced(root.Name(), w, it.git, done.sum)
+	case moved:
+		r.Action = "updated"
 	}
-	if err := p.recordPlaced(root.Name(), w, it.git, done.sum); err != nil {
-		r.Note = "copied, but the ledger could not be updated: " + err.Error() + ". `scan` will record it"
+	if err == nil {
+		// Either way the medium now holds what the shelf holds.
+		err = p.Store.SetVersion(w.CID, w.TargetID, p.shelfVersion(w.CID))
+	}
+	if err != nil {
+		r.Note = "it is on the medium, but the ledger could not be updated: " + err.Error() + ". `scan` will record it"
 	}
 	return r
 }
@@ -451,6 +470,11 @@ func leftovers(root *os.Root, id string, wants []Want) []Leftover {
 		})
 	}
 	return out
+}
+
+func (p *Pantry) shelfVersion(cid string) string {
+	pr, _ := p.Store.PresenceAt(cid, p.LocalTargetID)
+	return pr.Version
 }
 
 // recordPlaced writes the new copy into the ledger as it was read from the

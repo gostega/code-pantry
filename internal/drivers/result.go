@@ -28,6 +28,10 @@ type Result struct {
 	SizeBytes int64
 	SHA256    string
 
+	// Version is what the bytes are called upstream, when the driver knows: a
+	// release's tag, or a mirror's latest tag and commit date.
+	Version string
+
 	// Note carries a sentence for the operator when the action alone does not
 	// explain itself — "misplaced" being the case that prompted it, where what
 	// matters is which two paths disagree.

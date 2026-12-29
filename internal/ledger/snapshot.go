@@ -19,6 +19,12 @@ type SnapshotMeta struct {
 	Generation    int
 	Scope         string // "global" or "local"
 	PantryPath    string
+
+	// Label is the medium's human name, and Filled when place last left nothing
+	// missing on it. Files names what each item's copy here consists of, by cid.
+	Label  string
+	Filled time.Time
+	Files  map[string][]string
 }
 
 // WriteSnapshot writes a read-only ledger snapshot, for a replica medium.
@@ -48,6 +54,14 @@ func WriteSnapshot(w io.Writer, rows []Row, meta SnapshotMeta) error {
 	fmt.Fprintf(&b, "source_machine: %s\n", meta.SourceMachine)
 	fmt.Fprintf(&b, "source_pantry: %s\n", meta.PantryPath)
 	fmt.Fprintf(&b, "this_medium: %s\n", meta.TargetID)
+	if meta.Label != "" {
+		fmt.Fprintf(&b, "this_medium_label: %q\n", meta.Label)
+	}
+	if meta.Filled.IsZero() {
+		fmt.Fprintf(&b, "brought_up_to_date: never          # by `code-pantry place`\n")
+	} else {
+		fmt.Fprintf(&b, "brought_up_to_date: %s\n", meta.Filled.UTC().Format(time.RFC3339))
+	}
 	fmt.Fprintf(&b, "taken: %s\n", time.Now().UTC().Format(time.RFC3339))
 	fmt.Fprintf(&b, "generation: %d\n", meta.Generation)
 	fmt.Fprintf(&b, "scope: %s\n", meta.Scope)
@@ -79,6 +93,15 @@ func WriteSnapshot(w io.Writer, rows []Row, meta SnapshotMeta) error {
 			fmt.Fprintf(&b, "      - target: %s\n", c.TargetID)
 			fmt.Fprintf(&b, "        where: %s\n", where)
 			fmt.Fprintf(&b, "        path: %s\n", c.Path)
+			if c.Version != "" {
+				fmt.Fprintf(&b, "        version: %q\n", c.Version)
+			}
+			if files := meta.Files[r.CID]; c.TargetID == meta.TargetID && len(files) > 0 {
+				fmt.Fprintf(&b, "        files:\n")
+				for _, f := range files {
+					fmt.Fprintf(&b, "          - %q\n", f)
+				}
+			}
 			fmt.Fprintf(&b, "        size_bytes: %d\n", c.SizeBytes)
 			if c.SHA256 != "" {
 				fmt.Fprintf(&b, "        sha256: %s\n", c.SHA256)
