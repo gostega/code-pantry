@@ -32,7 +32,7 @@ PANTRY  ?=
 
 .PHONY: build test run release fmt vet clean check-cgo dev-publish dev-publish-stop \
         backlog-publish backlog-publish-stop changelog check-port \
-        install uninstall install-timer uninstall-timer stage check-stamp
+        install uninstall install-timer uninstall-timer install-attach uninstall-attach stage check-stamp
 
 build:
 	$(GOFLAGS) go build -ldflags "$(LDFLAGS)" -o bin/$(APP) ./cmd/$(APP)
@@ -112,6 +112,14 @@ install-timer:
 
 uninstall-timer:
 	@bash scripts/install-timer.sh uninstall
+
+# Separate for the same reason. INVENTORY is required, because a unit has no
+# current folder to find ./inventory.yaml in; SETTINGS is optional.
+install-attach:
+	@bash scripts/install-attach.sh install "$(DESTDIR)$(BINDIR)/$(APP)" "$(INVENTORY)" "$(SETTINGS)"
+
+uninstall-attach:
+	@bash scripts/install-attach.sh uninstall
 
 clean:
 	rm -rf bin dist

@@ -3,6 +3,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
@@ -37,4 +38,20 @@ func deviceOf(fi os.FileInfo) uint64 {
 		return uint64(st.Dev)
 	}
 	return 0
+}
+
+// sameDevice reports whether two device files are the same device.
+func sameDevice(a, b os.FileInfo) bool {
+	x, ok := a.Sys().(*syscall.Stat_t)
+	y, ok2 := b.Sys().(*syscall.Stat_t)
+	return ok && ok2 && a.Mode()&os.ModeDevice != 0 && b.Mode()&os.ModeDevice != 0 && x.Rdev == y.Rdev
+}
+
+// tryLock takes an exclusive lock on f, or says that somebody else has it.
+func tryLock(f *os.File) (bool, error) {
+	err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return false, nil
+	}
+	return err == nil, err
 }

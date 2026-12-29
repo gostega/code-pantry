@@ -267,6 +267,34 @@ Copy into the drive's root, since a copy counts only at the same path it has
 under the pantry base. `rsync` says it is skipping `code-pantry-latest`: that is
 a link beside the real binary, which is copied, so nothing is missing.
 
+### When a drive is plugged in
+
+```sh
+make install-attach INVENTORY=/srv/pantry/inventory.yaml   # then the commands it prints
+code-pantry -mode auto target set /media/you/FIELDKIT1
+```
+
+From then on, plugging that drive in fills it. A notification says when it starts
+and when it is finished; eject the drive before you unplug it.
+
+**What happens depends on the drive's mode:**
+
+| Mode | When it is plugged in |
+|---|---|
+| `auto` | does what `place` does. On a hard mirror that includes deleting |
+| `prompt` | says what it lacks and the command that fills it. Writes nothing |
+| `manual`, `report`, `frozen` | notes where it is mounted |
+
+- **A drive that isn't set up for this pantry is left alone,** whether it has no
+  marker or somebody else's.
+- It runs as you, while you are logged in, and needs something to mount the drive,
+  which a desktop does. On a machine with no desktop, mount it from `fstab`, and
+  `loginctl enable-linger` keeps it working when you are logged out.
+- If the pantry's own disk isn't there, nothing is copied and it says so.
+- **To see what it did:** `journalctl --user -u 'code-pantry-attach@*'`.
+- **To do the same by hand:** `code-pantry attach /media/you/FIELDKIT1`.
+- **To turn it off:** `make uninstall-attach`, or `-mode manual` for one drive.
+
 ### When a file has changed
 
 `scan` keeps the checksum it first recorded for a file. When the file's contents
@@ -283,6 +311,5 @@ scan sees that it is right again. A new version added beside the old one needs n
 accepting, whether `sync`, `make stage` or you put it there, because `scan` can
 tell that the recorded files are still intact.
 
-Not built yet: topping a drive up, acting
-when a drive is plugged in, the claim audit, `pressure-plan`,
+Not built yet: topping a drive up, the claim audit, `pressure-plan`,
 and the served web UI.

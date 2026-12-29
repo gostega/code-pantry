@@ -17,3 +17,7 @@ func fsSpace(path string) (capacity, free int64, err error) {
 func fsBlock(string) int64 { return 1 }
 
 func deviceOf(os.FileInfo) uint64 { return 0 }
+
+func sameDevice(a, b os.FileInfo) bool { return false }
+
+func tryLock(f *os.File) (bool, error) { return false, errors.New("no file locks here") }

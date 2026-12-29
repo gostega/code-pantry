@@ -98,6 +98,7 @@ tool lie on the day it matters.
 make build test run release
 make install            # -> ~/.local/bin, and stages a copy into the pantry
 make install-timer      # SEPARATE on purpose: installing must not enrol you
+make install-attach INVENTORY=…   # also separate: acts when a drive is plugged in
 make uninstall          # takes back only what install placed
 make dev-publish        # port 8438; board twin 6438
 make changelog

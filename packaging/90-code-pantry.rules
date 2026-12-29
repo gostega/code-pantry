@@ -1,0 +1,12 @@
+# When a filesystem turns up, hand its device to code-pantry. See
+# docs/adr/0009 and "When a drive is plugged in" in the README.
+#
+# The unit runs in the login session of whoever installed it, as them, and not
+# as root: it is their pantry, and their desktop does the mounting. Nobody else
+# has the unit, so for them this does nothing.
+#
+# "change" is here too because an unlocked encrypted disk only shows what is on
+# it with a change event.
+ACTION=="remove", GOTO="code_pantry_end"
+SUBSYSTEM=="block", KERNEL!="loop*|ram*|zram*", ENV{ID_FS_USAGE}=="filesystem", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="code-pantry-attach@%k.service"
+LABEL="code_pantry_end"

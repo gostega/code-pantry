@@ -233,3 +233,46 @@ func TestTimerIsSeparateAndStartsNothing(t *testing.T) {
 		t.Errorf("the unit should name the installed binary:\n%s", svc)
 	}
 }
+
+func TestInstallAttachWritesTheUnitAndLeavesTheRuleToYou(t *testing.T) {
+	root := repoRoot(t)
+	home := t.TempDir()
+	bin := filepath.Join(home, "my bin", "code-pantry")
+	inv := filepath.Join(home, "50% done", "inventory.yaml")
+	for _, f := range []string{bin, inv} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := []string{"HOME=" + home}
+	unit := filepath.Join(home, ".config", "systemd", "user", "code-pantry-attach@.service")
+	script := filepath.Join(root, "scripts", "install-attach.sh")
+
+	if out, err := run(t, root, env, "bash", script, "install", bin, ""); err == nil || !strings.Contains(out, "INVENTORY=") {
+		t.Errorf("with no inventory it should say what it needs: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(unit); err == nil {
+		t.Error("and write nothing")
+	}
+	out, err := run(t, root, env, "bash", script, "install", bin, inv)
+	if err != nil || !strings.Contains(out, "Nothing happens on plug-in yet") || !strings.Contains(out, "sudo install") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	b, err := os.ReadFile(unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `ExecStart="` + bin + `" -inventory "` + strings.ReplaceAll(inv, "%", "%%") + `" attach -notify /dev/%i`
+	if !strings.Contains(string(b), want+"\n") {
+		t.Errorf("want %s\n%s", want, b)
+	}
+	if out, err := run(t, root, env, "bash", script, "uninstall"); err != nil {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if _, err := os.Stat(unit); err == nil {
+		t.Error("uninstall left the unit")
+	}
+}
