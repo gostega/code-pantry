@@ -396,6 +396,12 @@ func TestPlaceCommandAsksNothing(t *testing.T) {
 	if left, _ := os.ReadDir(two); len(left) != 1 {
 		t.Errorf("place -id one wrote to two: %v", left)
 	}
+	if out, err = run("export", "-html"); err == nil || strings.Count(out, "\n") != 1 || !strings.Contains(out, "-html") {
+		t.Errorf("a mistyped flag should get one line naming it: %v\n%s", err, out)
+	}
+	if out, err = run("-h"); err != nil || !strings.Contains(out, "Commands:") {
+		t.Errorf("-h should print the usage and succeed: %v\n%s", err, out)
+	}
 	if out, err = run("place", "-id", "nope"); err == nil {
 		t.Errorf("an unknown medium was accepted:\n%s", out)
 	}

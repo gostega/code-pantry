@@ -132,8 +132,14 @@ func run() error {
 		paths     = flag.Bool("paths", false, "with place and -id: print only the planned paths for that medium")
 		deep      = flag.Bool("deep", false, "verify everything, ignoring the tier schedule and hash limit")
 	)
-	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
-	flag.Parse()
+	// A mistyped flag gets one line, not the whole usage text with the reason
+	// scrolled off the top of it. The usage is printed only when asked for.
+	flag.CommandLine.Init("code-pantry", flag.ContinueOnError)
+	flag.CommandLine.Usage = func() {}
+	flag.CommandLine.SetOutput(io.Discard)
+	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
+		return flagError(err)
+	}
 
 	// Go's flag package stops parsing at the first non-flag word, so
 	// `target add -id x /media/DRIVE` would hand `-id` to the subcommand as a
@@ -142,7 +148,7 @@ func run() error {
 	// that every flag has to come first.
 	words, err := parseInterleaved()
 	if err != nil {
-		return err
+		return flagError(err)
 	}
 	arg := func(i int) string {
 		if i < len(words) {
@@ -159,7 +165,7 @@ func run() error {
 
 	cmd := arg(0)
 	if cmd == "help" {
-		flag.Usage()
+		printUsage()
 		return nil
 	}
 	if cmd == "version" {
@@ -285,9 +291,21 @@ func run() error {
 			return fmt.Errorf("unknown target subcommand %q — try add, set or show", arg(1))
 		}
 	default:
-		flag.Usage()
+		printUsage()
 		return fmt.Errorf("unknown command %q", cmd)
 	}
+}
+
+func printUsage() { fmt.Fprint(os.Stderr, usage) }
+
+// flagError turns what the flag package says into something short. Asking for
+// help is not an error, and gets the help.
+func flagError(err error) error {
+	if errors.Is(err, flag.ErrHelp) {
+		printUsage()
+		return nil
+	}
+	return fmt.Errorf("%w — see code-pantry -h", err)
 }
 
 // reportRootNotes says when the inventory pins roots that are not being used.
