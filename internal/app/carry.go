@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gostega/code-pantry/internal/digest"
 	"github.com/gostega/code-pantry/internal/ledger"
 	"github.com/gostega/code-pantry/internal/model"
 	"github.com/gostega/code-pantry/internal/target"
@@ -216,6 +215,16 @@ func openMedium(was target.Marker) (*os.Root, target.Marker, error) {
 	return root, m, nil
 }
 
+// flushMedium is syncMedium for a medium that has not been opened.
+func flushMedium(at string) error {
+	root, err := os.OpenRoot(at)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return syncMedium(root)
+}
+
 // placeOn copies the wanted items onto one medium. It returns a note when the
 // medium could not be used, or went away part way.
 func (p *Pantry) placeOn(ctx context.Context, v TargetView, wants []Want, opts PlaceOptions, rep *PlaceReport) *MediumNote {
@@ -381,11 +390,11 @@ func (p *Pantry) move(root *os.Root, from string, w Want) error {
 		return err
 	}
 	rec, _ := p.Store.PresenceAt(w.CID, w.TargetID)
-	rec.Path = w.RelPath
-	if err := p.Store.RecordPresence(rec); err != nil {
-		return err
+	if err := syncMedium(root); err != nil {
+		return err // the next look at the medium finds it, wherever it ended up
 	}
-	return syncMedium(root)
+	rec.Path = w.RelPath
+	return p.Store.RecordPresence(rec)
 }
 
 // Leftover is an unfinished copy on a medium that no run will carry on from.
@@ -401,7 +410,7 @@ func leftovers(root *os.Root, id string, wants []Want) []Leftover {
 	mine := map[string]bool{}
 	for _, w := range wants {
 		at := filepath.ToSlash(w.RelPath)
-		mine[at], mine[at+digest.PartialSuffix] = true, true
+		mine[at], mine[at+staging] = true, true
 	}
 	var out []Leftover
 	for _, class := range []model.StorageClass{model.ClassSource, model.ClassAssets, model.ClassCritical} {
@@ -415,7 +424,7 @@ func leftovers(root *os.Root, id string, wants []Want) []Leftover {
 				}
 				return nil
 			}
-			if !digest.IsPartial(at) {
+			if !strings.HasSuffix(at, staging) {
 				return nil
 			}
 			l := Leftover{TargetID: id, Path: at}

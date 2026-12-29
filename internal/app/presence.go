@@ -121,6 +121,15 @@ func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (int, int, [
 	var errs []error
 	confirmed, forgotten := 0, 0
 
+	// What an earlier run renamed and could not flush looks finished from here,
+	// and might not survive the drive being pulled out. It is not recorded until
+	// it would.
+	if medium.Writable() {
+		if err := flushMedium(root); err != nil {
+			return 0, 0, []error{fmt.Errorf("%s could not be flushed, so nothing about it was recorded: %w", targetID, err)}
+		}
+	}
+
 	// Everything the ledger currently believes is on this medium, so that a
 	// copy which has gone is noticed rather than merely not re-confirmed.
 	recorded, err := p.Store.PresenceOn(targetID)

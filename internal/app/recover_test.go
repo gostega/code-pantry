@@ -136,17 +136,28 @@ func TestWhatAnEarlierRunLeftHalfWritten(t *testing.T) {
 	p, _ := placePantry(t)
 	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
 	place(t, p)
-	inside := filepath.Join(dir, "critical-assets", "proxmox-iso", "old-1.0.iso.part")
-	orphan := filepath.Join(dir, "assets", "crews", "gone.part", "gone.iso")
+	inside := filepath.Join(dir, "critical-assets", "proxmox-iso", "old-1.0.iso.code-pantry.part")
+	orphan := filepath.Join(dir, "assets", "crews", "gone.code-pantry.part", "gone.iso")
 	write(t, inside, "half")
 	write(t, orphan, "half of something else")
+	// Somebody's own, by the names a browser would give them.
+	own := []string{
+		filepath.Join(dir, "critical-assets", "proxmox-iso", "holiday.txt.part"),
+		filepath.Join(dir, "assets", "personal.part", "only-copy.txt"),
+	}
+	for _, f := range own {
+		write(t, f, "mine")
+	}
 
 	rep := place(t, p)
 	if _, err := os.Stat(inside); err == nil {
 		t.Error("half a file is still inside an item")
 	}
 	read(t, orphan)
-	if l := rep.Leftovers; len(l) != 1 || l[0].Path != "assets/crews/gone.part" || l[0].Bytes != 22 {
+	for _, f := range own {
+		read(t, f)
+	}
+	if l := rep.Leftovers; len(l) != 1 || l[0].Path != "assets/crews/gone.code-pantry.part" || l[0].Bytes != 22 {
 		t.Errorf("%+v", l)
 	}
 	if rep.Count("held") != 3 {
@@ -251,5 +262,52 @@ func TestTheCommandToCopyByHandCanBePasted(t *testing.T) {
 	}
 	if strings.Contains(string(out), "Nothing to copy") {
 		t.Errorf("there is something to copy, by hand:\n%s", out)
+	}
+}
+
+// Refs are moved out of the way before the new ones are written. If that then
+// fails, the mirror has to be what it was.
+func TestAFailedUpdatePutsRefsBack(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write anywhere")
+	}
+	m := newMirrorPantry(t)
+	m.git(m.work, "branch", "foo")
+	m.sync()
+	place(t, m.Pantry)
+	before := m.git(m.on, "show-ref")
+
+	m.git(m.work, "branch", "-D", "foo")
+	m.git(m.work, "branch", "foo/bar")
+	write(t, filepath.Join(m.work, "b.txt"), "more")
+	m.git(m.work, "add", "-A")
+	m.git(m.work, "commit", "-qm", "two")
+	m.sync()
+	objects := filepath.Join(m.on, "objects")
+	var shut []string
+	filepath.WalkDir(objects, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			shut = append(shut, p)
+		}
+		return nil
+	})
+	for _, d := range shut {
+		os.Chmod(d, 0o555)
+	}
+	r := resultFor(t, place(t, m.Pantry), "tool")
+	for _, d := range shut {
+		os.Chmod(d, 0o755)
+	}
+	if r.Action != "failed" {
+		t.Fatalf("the test needs the copy to fail: %+v", r)
+	}
+	if after := m.git(m.on, "show-ref"); after != before {
+		t.Errorf("the mirror was\n%s\nand is now\n%s", before, after)
+	}
+	if _, err := os.Stat(filepath.Join(m.on, "old-refs")); err == nil {
+		t.Error("an empty old-refs was left")
+	}
+	if r := resultFor(t, place(t, m.Pantry), "tool"); r.Action != "updated" {
+		t.Errorf("and then it can be updated: %+v", r)
 	}
 }

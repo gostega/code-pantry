@@ -60,6 +60,12 @@ func (c *copier) spaceFor(files []shelfFile, folders int) int64 {
 	return need
 }
 
+// staging ends the name of everything this puts on a medium before it is whole.
+// It says whose it is, because a .part of somebody's own may be there too, and
+// clearing up must not take that with it. It still ends in .part, which is what
+// scan and verify know to leave out.
+const staging = ".code-pantry" + digest.PartialSuffix
+
 // mtimeSlack is how far apart two timestamps may be and still be the same.
 // FAT stores even seconds only.
 const mtimeSlack = 2 * time.Second
@@ -268,13 +274,29 @@ const oldRefs = "old-refs"
 // that has become foo/bar leaves a file where a folder has to go, or the other
 // way round, and the mirror could never be updated again. They are moved and not
 // deleted, because deleting is not open to us here (AGENTS.md principle 4).
-func (c *copier) makeWay(it shelfItem, todo []shelfFile, dir string) error {
+//
+// back puts them where they were, for a copy that then failed. The mirror was
+// whole before it, and should be after.
+func (c *copier) makeWay(it shelfItem, todo []shelfFile, dir string) (back func(), err error) {
+	type move struct{ from, to string }
+	var moves []move
+	back = func() {
+		for i := len(moves) - 1; i >= 0; i-- {
+			c.root.Rename(moves[i].to, moves[i].from)
+		}
+		c.root.Remove(path.Join(dir, oldRefs)) // refused unless empty
+	}
 	aside := func(rel string) error {
 		if err := c.root.MkdirAll(path.Join(dir, oldRefs), 0o755); err != nil {
 			return err
 		}
 		name := fmt.Sprintf("%s-%d", strings.ReplaceAll(rel, "/", "-"), time.Now().UnixNano())
-		return c.root.Rename(path.Join(dir, rel), path.Join(dir, oldRefs, name))
+		m := move{path.Join(dir, rel), path.Join(dir, oldRefs, name)}
+		if err := c.root.Rename(m.from, m.to); err != nil {
+			return err
+		}
+		moves = append(moves, m)
+		return nil
 	}
 	for _, f := range todo {
 		if !isRef(f.rel) {
@@ -282,7 +304,7 @@ func (c *copier) makeWay(it shelfItem, todo []shelfFile, dir string) error {
 		}
 		if fi, err := c.root.Lstat(path.Join(dir, f.rel)); err == nil && fi.IsDir() {
 			if err := aside(f.rel); err != nil {
-				return err
+				return back, err
 			}
 		}
 	}
@@ -292,15 +314,15 @@ func (c *copier) makeWay(it shelfItem, todo []shelfFile, dir string) error {
 		}
 		if fi, err := c.root.Lstat(path.Join(dir, d)); err == nil && !fi.IsDir() {
 			if err := aside(d); err != nil {
-				return err
+				return back, err
 			}
 		}
 	}
-	return nil
+	return back, nil
 }
 
-// unfinished lists what earlier runs left half written inside an item. A .part
-// file has never been a copy of anything, and starting again starts it over.
+// unfinished lists what earlier runs left half written inside an item. None of it
+// has ever been a copy of anything, and starting again starts it over.
 func (c *copier) unfinished(it shelfItem, dir string) (out []string, size int64, err error) {
 	if it.single {
 		return nil, 0, nil // its folder is shared with other items
@@ -312,7 +334,7 @@ func (c *copier) unfinished(it shelfItem, dir string) (out []string, size int64,
 		if err != nil {
 			return err
 		}
-		if p != dir && d.Type().IsRegular() && digest.IsPartial(p) {
+		if p != dir && d.Type().IsRegular() && strings.HasSuffix(p, staging) {
 			out = append(out, p)
 			if fi, err := d.Info(); err == nil {
 				size += fi.Size()
@@ -362,7 +384,7 @@ func (c *copier) buildDir(it shelfItem, dst string) (dir string, fresh, exists b
 	case exists:
 		return dst, false, true, nil
 	}
-	dir = dst + digest.PartialSuffix
+	dir = dst + staging
 	// A link here would have the item built somewhere else on the medium.
 	for _, d := range append([]string{"."}, it.dirs...) {
 		if fi, err := c.root.Lstat(path.Join(dir, d)); err == nil && !fi.IsDir() {
@@ -495,13 +517,24 @@ func (c *copier) place(ctx context.Context, it shelfItem, src, dst string, recor
 		return copied{}, errNoRoom{need, room}
 	}
 	c.begin(2 * size)
+	made := []string{} // folders that were not there before, for unbuild
+	inPlace := false   // set once new files start taking their final names
 	if it.git && !fresh {
-		if err := c.makeWay(it, todo, dir); err != nil {
+		back, err := c.makeWay(it, todo, dir)
+		defer func() {
+			if inPlace {
+				return
+			}
+			for i := len(made) - 1; i >= 0; i-- { // a new folder may be where a ref was
+				c.root.Remove(made[i]) // refused unless empty
+			}
+			back()
+		}()
+		if err != nil {
 			return copied{}, err
 		}
 	}
 
-	made := []string{} // folders that were not there before, for unbuild
 	for _, d := range append([]string{"."}, it.dirs...) {
 		if _, err := c.root.Lstat(path.Join(dir, d)); errors.Is(err, fs.ErrNotExist) {
 			made = append(made, path.Join(dir, d))
@@ -521,7 +554,7 @@ func (c *copier) place(ctx context.Context, it shelfItem, src, dst string, recor
 	}
 	defer func() {
 		for _, f := range waiting {
-			c.root.Remove(path.Join(dir, f.rel) + digest.PartialSuffix)
+			c.root.Remove(path.Join(dir, f.rel) + staging)
 		}
 	}()
 	if err := c.writeAll(ctx, todo, dir, fresh, sums); err != nil {
@@ -547,9 +580,10 @@ func (c *copier) place(ctx context.Context, it shelfItem, src, dst string, recor
 		}
 		dir = dst
 	} else {
+		inPlace = true
 		for len(waiting) > 0 {
 			at := path.Join(dir, waiting[0].rel)
-			if err := c.root.Rename(at+digest.PartialSuffix, at); err != nil {
+			if err := c.root.Rename(at+staging, at); err != nil {
 				return copied{}, err
 			}
 			waiting = waiting[1:]
@@ -598,7 +632,7 @@ func (c *copier) writeAll(ctx context.Context, files []shelfFile, dir string, fr
 			sums[f.rel] = sum
 			if fresh {
 				at := path.Join(dir, f.rel)
-				err = c.root.Rename(at+digest.PartialSuffix, at)
+				err = c.root.Rename(at+staging, at)
 			}
 		}
 		if err != nil {
@@ -730,7 +764,7 @@ func (c *copier) ignoresCase() bool {
 // write copies one file to at.part, flushes it, and reads it back from the
 // medium. It returns the sha256 both sides agree on.
 func (c *copier) write(ctx context.Context, f shelfFile, at string) (string, error) {
-	part := at + digest.PartialSuffix
+	part := at + staging
 	want, err := c.stream(ctx, f, part)
 	if err == nil {
 		var got string

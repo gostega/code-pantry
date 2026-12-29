@@ -194,7 +194,7 @@ func TestAnInterruptedCopyIsNotHeldAndCarriesOn(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "critical-assets", "proxmox-iso")); err == nil {
 		t.Error("half an item is sitting under its real name")
 	}
-	kept := filepath.Join(dir, "critical-assets", "proxmox-iso.part", "a-first")
+	kept := filepath.Join(dir, "critical-assets", "proxmox-iso.code-pantry.part", "a-first")
 	if _, err := os.Stat(kept); err != nil {
 		t.Fatalf("the finished file was not kept for next time: %v", err)
 	}
@@ -423,7 +423,7 @@ func TestTheShelfIsCheckedWholeBeforeItIsSpread(t *testing.T) {
 		p, shelf, on := setup(t)
 		write(t, filepath.Join(shelf, "notes"), "bad!")
 		os.Chtimes(filepath.Join(shelf, "notes"), later, later)
-		os.Symlink("notes", filepath.Join(on, "notes.part"))
+		os.Symlink("notes", filepath.Join(on, "notes.code-pantry.part"))
 		if r := resultFor(t, place(t, p), "proxmox-iso"); r.Action != "failed" {
 			t.Errorf("%+v, want a refusal", r)
 		}
@@ -455,7 +455,7 @@ func TestARefusedItemTakesBackOnlyItsOwnFiles(t *testing.T) {
 	blob := filepath.Join(base, "critical-assets", "proxmox-iso", "blob")
 	write(t, blob, "X"+read(t, blob)[1:])
 	dir := addMedium(t, p, "stick", AddTargetOptions{Labels: []string{"bootstrap"}})
-	part := filepath.Join(dir, "critical-assets", "proxmox-iso.part")
+	part := filepath.Join(dir, "critical-assets", "proxmox-iso.code-pantry.part")
 	write(t, filepath.Join(part, "holiday.txt"), "mine")
 	if r := resultFor(t, place(t, p), "proxmox-iso"); r.Action != "failed" {
 		t.Fatalf("%+v, want a refusal", r)
@@ -484,7 +484,7 @@ func TestANewItemIsNotBuiltThroughALink(t *testing.T) {
 	}
 	dir := addMedium(t, p, "stick", AddTargetOptions{Labels: []string{"bootstrap"}})
 	write(t, filepath.Join(dir, "photos", "f"), "mine")
-	part := filepath.Join(dir, "critical-assets", "proxmox-iso.part")
+	part := filepath.Join(dir, "critical-assets", "proxmox-iso.code-pantry.part")
 	if err := os.MkdirAll(part, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +585,7 @@ func TestTheRehearsalKnowsWhatPlaceWouldDo(t *testing.T) {
 	dir := addMedium(t, p, "stick", AddTargetOptions{Labels: []string{"bootstrap"}})
 	addMedium(t, p, "still", AddTargetOptions{Where: everything, Mode: target.ModeFrozen})
 	// Two of the three megabytes are there from a run that was stopped.
-	part := filepath.Join(dir, "critical-assets", "proxmox-iso.part", "a")
+	part := filepath.Join(dir, "critical-assets", "proxmox-iso.code-pantry.part", "a")
 	write(t, part, strings.Repeat("a", 2<<20))
 	fi, _ := os.Stat(filepath.Join(base, "critical-assets", "proxmox-iso", "a"))
 	os.Chtimes(part, fi.ModTime(), fi.ModTime())

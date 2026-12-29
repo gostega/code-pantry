@@ -175,8 +175,9 @@ nothing and removes nothing, on any drive, whatever its mirror policy.
   stick that takes bytes and loses them is caught while you still have it in
   your hand. The copy's checksum goes in the ledger, and the drive's catalogue
   is rewritten.
-- **You can stop it,** or lose power. A new item is built under a `.part` name and
-  renamed when it is whole, and the next `place` carries on from there.
+- **You can stop it,** or lose power. A new item is built under a name ending in
+  `.code-pantry.part` and renamed when it is whole, and the next `place` carries on
+  from there. A `.part` file of your own is left alone.
 - **What could never be made again goes first,** in case the drive fills up. An
   item that doesn't fit in the free space, less the drive's `-reserve`, is
   reported and skipped.
