@@ -83,6 +83,9 @@ type Plan struct {
 	// Notes are attached media whose policy takes nothing, so that "nothing
 	// to copy" is not read as "this drive is complete".
 	Notes []string
+	// Unseen is attached media that could not be looked at first, by id. Nothing
+	// is written to them, because the plan for them may be wrong.
+	Unseen map[string]error
 }
 
 // Deficits returns the wants that are not yet satisfied on media that are

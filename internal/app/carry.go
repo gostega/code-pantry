@@ -89,7 +89,8 @@ func (p *Pantry) PlacePlan(only string) (Plan, error) {
 	}
 	// Look before planning. The ledger may remember a copy that has since been
 	// deleted from the drive, or not know about one put there by hand.
-	if _, err := p.sweep(only); err != nil {
+	seen, err := p.sweep(only)
+	if err != nil {
 		return Plan{}, err
 	}
 	pl, err := p.Plan()
@@ -99,6 +100,7 @@ func (p *Pantry) PlacePlan(only string) (Plan, error) {
 	if only != "" {
 		pl = pl.On(only)
 	}
+	pl.Unseen = seen.Unseen
 	return pl, nil
 }
 
@@ -159,6 +161,10 @@ func (p *Pantry) Place(ctx context.Context, opts PlaceOptions) (PlaceReport, err
 			rep.Untouched = append(rep.Untouched, *note)
 			continue
 		}
+		if err := pl.Unseen[v.ID]; err != nil {
+			rep.Untouched = append(rep.Untouched, MediumNote{TargetID: v.ID, Root: v.Marker.Root, Why: err.Error(), Err: true})
+			continue
+		}
 		var wants []Want
 		for _, w := range pl.Wants {
 			if w.TargetID == v.ID {
@@ -215,8 +221,9 @@ func openMedium(was target.Marker) (*os.Root, target.Marker, error) {
 	return root, m, nil
 }
 
-// flushMedium is syncMedium for a medium that has not been opened.
-func flushMedium(at string) error {
+// flushMedium is syncMedium for a medium that has not been opened. It is a
+// variable so that a test can have it fail.
+var flushMedium = func(at string) error {
 	root, err := os.OpenRoot(at)
 	if err != nil {
 		return err
@@ -547,6 +554,10 @@ func (p *Pantry) Rehearse(pl Plan) (Rehearsal, error) {
 		}
 		if note := offLimits(*v.Marker); note != nil {
 			out.Untouched = append(out.Untouched, *note)
+			continue
+		}
+		if err := pl.Unseen[v.ID]; err != nil {
+			out.Untouched = append(out.Untouched, MediumNote{TargetID: v.ID, Root: v.Marker.Root, Why: err.Error(), Err: true})
 			continue
 		}
 		root, err := os.OpenRoot(v.Marker.Root)

@@ -276,7 +276,8 @@ const oldRefs = "old-refs"
 // deleted, because deleting is not open to us here (AGENTS.md principle 4).
 //
 // back puts them where they were, for a copy that then failed. The mirror was
-// whole before it, and should be after.
+// whole before it, and should be after. A ref whose place has been taken by a new
+// one by then stays aside, and the next run finishes the update.
 func (c *copier) makeWay(it shelfItem, todo []shelfFile, dir string) (back func(), err error) {
 	type move struct{ from, to string }
 	var moves []move
@@ -518,11 +519,11 @@ func (c *copier) place(ctx context.Context, it shelfItem, src, dst string, recor
 	}
 	c.begin(2 * size)
 	made := []string{} // folders that were not there before, for unbuild
-	inPlace := false   // set once new files start taking their final names
+	landed := false    // set once every new file has its final name
 	if it.git && !fresh {
 		back, err := c.makeWay(it, todo, dir)
 		defer func() {
-			if inPlace {
+			if landed {
 				return
 			}
 			for i := len(made) - 1; i >= 0; i-- { // a new folder may be where a ref was
@@ -580,7 +581,6 @@ func (c *copier) place(ctx context.Context, it shelfItem, src, dst string, recor
 		}
 		dir = dst
 	} else {
-		inPlace = true
 		for len(waiting) > 0 {
 			at := path.Join(dir, waiting[0].rel)
 			if err := c.root.Rename(at+staging, at); err != nil {
@@ -589,6 +589,7 @@ func (c *copier) place(ctx context.Context, it shelfItem, src, dst string, recor
 			waiting = waiting[1:]
 		}
 	}
+	landed = true
 	c.syncDirs(dst, it)
 	if err := syncMedium(c.root); err != nil {
 		return copied{}, fmt.Errorf("the medium did not take everything it was given: %w", err)

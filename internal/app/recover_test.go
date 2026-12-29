@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -309,5 +310,85 @@ func TestAFailedUpdatePutsRefsBack(t *testing.T) {
 	}
 	if r := resultFor(t, place(t, m.Pantry), "tool"); r.Action != "updated" {
 		t.Errorf("and then it can be updated: %+v", r)
+	}
+}
+
+// The same, when it is the last step that fails: a new file that has been written
+// and cannot be given its name.
+func TestAFailedRenamePutsRefsBack(t *testing.T) {
+	m := newMirrorPantry(t)
+	m.git(m.work, "branch", "foo")
+	m.sync()
+	place(t, m.Pantry)
+	before := m.git(m.on, "show-ref")
+	m.git(m.work, "branch", "-D", "foo")
+	m.git(m.work, "branch", "foo/bar")
+	write(t, filepath.Join(m.work, "b.txt"), "more")
+	m.git(m.work, "add", "-A")
+	m.git(m.work, "commit", "-qm", "two")
+	m.sync()
+
+	var blocked string
+	rep, err := m.Place(context.Background(), PlaceOptions{Progress: func(PlaceProgress) {
+		filepath.WalkDir(filepath.Join(m.on, "objects"), func(p string, d os.DirEntry, err error) error {
+			if err == nil && blocked == "" && strings.HasSuffix(p, staging) {
+				blocked = strings.TrimSuffix(p, staging)
+				os.MkdirAll(filepath.Join(blocked, "in the way"), 0o755)
+			}
+			return nil
+		})
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := resultFor(t, rep, "tool"); r.Action != "failed" || blocked == "" {
+		t.Fatalf("the test needs a rename to fail: %+v, blocked %q", r, blocked)
+	}
+	os.RemoveAll(blocked)
+	if after := m.git(m.on, "show-ref"); after != before {
+		t.Errorf("the mirror was\n%s\nand is now\n%s", before, after)
+	}
+	if r := resultFor(t, place(t, m.Pantry), "tool"); r.Action != "updated" {
+		t.Errorf("and then it can be updated: %+v", r)
+	}
+	m.git(m.on, "fsck", "--full")
+}
+
+// A medium that will not flush is not one to believe, or to write to.
+func TestAMediumThatCannotBeFlushedIsLeftAlone(t *testing.T) {
+	p, base := placePantry(t)
+	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
+	// There by its name, and perhaps only in memory.
+	write(t, filepath.Join(dir, "critical-assets", "proxmox-iso", "blob"), read(t, filepath.Join(base, "critical-assets", "proxmox-iso", "blob")))
+	real := flushMedium
+	flushMedium = func(string) error { return errors.New("input/output error") }
+	defer func() { flushMedium = real }()
+
+	pl, err := p.PlacePlan("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re, err := p.Rehearse(pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := place(t, p)
+	for what, notes := range map[string][]MediumNote{"dry run": re.Untouched, "place": rep.Untouched} {
+		if len(notes) != 1 || !notes[0].Err || !strings.Contains(notes[0].Why, "input/output error") {
+			t.Errorf("%s: %+v", what, notes)
+		}
+	}
+	if len(rep.Results) != 0 {
+		t.Errorf("copied anyway: %+v", rep.Results)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "assets")); err == nil {
+		t.Error("something was written")
+	}
+	if on, _ := p.Store.PresenceOn("stick"); len(on) != 0 {
+		t.Errorf("something was recorded: %+v", on)
+	}
+	flushMedium = real
+	if rep := place(t, p); rep.Count("copied") == 0 || len(rep.Untouched) != 0 {
+		t.Errorf("once it flushes: %+v", rep)
 	}
 }

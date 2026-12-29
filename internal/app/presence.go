@@ -23,6 +23,9 @@ type SweepResult struct {
 	// Confirmed and Forgotten count presence rows written and removed.
 	Confirmed, Forgotten int
 	Errors               []error
+	// Unseen is attached media that could not be looked at, by id. What the
+	// ledger has for them may be out of date.
+	Unseen map[string]error
 	// Media is one line per checked medium: how many inventoried items were
 	// found on it, and where it looked. A medium with copies in the wrong
 	// place must not read the same as a medium that is simply empty.
@@ -69,6 +72,20 @@ func (p *Pantry) sweep(only string) (SweepResult, error) {
 			out.Skipped = append(out.Skipped, fmt.Sprintf("%s (not attached — last seen %s)",
 				v.ID, lastSeen(v)))
 			continue
+		}
+		// What an earlier run renamed and could not flush looks finished from
+		// here, and might not survive the drive being pulled out. It is not
+		// recorded until it would.
+		if v.Marker.Writable() {
+			if err := flushMedium(v.Marker.Root); err != nil {
+				err = fmt.Errorf("%s could not be flushed, so nothing about it was recorded: %w", v.ID, err)
+				out.Errors = append(out.Errors, err)
+				if out.Unseen == nil {
+					out.Unseen = map[string]error{}
+				}
+				out.Unseen[v.ID] = err
+				continue
+			}
 		}
 		n, forgotten, errs := p.sweepOne(*v.Marker, items)
 		out.Media = append(out.Media, MediumSweep{ID: v.ID, Root: v.Marker.Root, Found: n, Looked: looked(p, v.ID, items)})
@@ -120,15 +137,6 @@ func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (int, int, [
 	root, targetID := medium.Root, medium.ID
 	var errs []error
 	confirmed, forgotten := 0, 0
-
-	// What an earlier run renamed and could not flush looks finished from here,
-	// and might not survive the drive being pulled out. It is not recorded until
-	// it would.
-	if medium.Writable() {
-		if err := flushMedium(root); err != nil {
-			return 0, 0, []error{fmt.Errorf("%s could not be flushed, so nothing about it was recorded: %w", targetID, err)}
-		}
-	}
 
 	// Everything the ledger currently believes is on this medium, so that a
 	// copy which has gone is noticed rather than merely not re-confirmed.
