@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gostega/code-pantry/internal/ledger"
+	"github.com/gostega/code-pantry/internal/model"
 	"github.com/gostega/code-pantry/internal/target"
 )
 
@@ -496,6 +497,28 @@ func TestANewItemIsNotBuiltThroughALink(t *testing.T) {
 	}
 }
 
+func TestAnotherDriveOfTheSameNameIsNotOurs(t *testing.T) {
+	p, _ := placePantry(t)
+	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
+	place(t, p)
+	for _, n := range []string{"assets", "critical-assets", "manifests", target.MarkerName} {
+		os.RemoveAll(filepath.Join(dir, n))
+	}
+	if err := target.Write(dir, target.Marker{CID: model.NewCID(), ID: "stick", Accepts: target.Accepts{Where: everything}}); err != nil {
+		t.Fatal(err)
+	}
+	rep := place(t, p)
+	if len(rep.Results) != 0 || len(rep.Untouched) != 1 || !rep.Untouched[0].Err {
+		t.Errorf("%+v", rep)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Errorf("somebody else's drive was written to: %v", left)
+	}
+	if got, _ := p.Store.PresenceOn("stick"); len(got) != 3 {
+		t.Errorf("the ledger has %d of 3 copies left for ours", len(got))
+	}
+}
+
 func TestAnEmptyMountpointIsNotTheMedium(t *testing.T) {
 	p, _ := placePantry(t)
 	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
@@ -531,12 +554,22 @@ func TestTheCatalogueCannotBeLedOffTheMedium(t *testing.T) {
 
 func TestAMediumPulledOutWhileBeingLookedAtKeepsItsRecord(t *testing.T) {
 	p, _ := placePantry(t)
-	addMedium(t, p, "stick", AddTargetOptions{Where: everything})
+	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
 	place(t, p)
-	// What an unplugged drive leaves is its empty mountpoint.
-	_, forgotten, errs := p.sweepOne(t.TempDir(), "stick", p.Inventory.Items())
-	if forgotten != 0 || len(errs) != 1 {
-		t.Errorf("forgot %d copies that are still on the drive, errors %v", forgotten, errs)
+	m, err := target.Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What an unplugged drive leaves is its empty mountpoint, or another drive.
+	other := t.TempDir()
+	if err := target.Write(other, target.Marker{CID: model.NewCID(), ID: "stick"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, now := range []string{t.TempDir(), other} {
+		m.Root = now
+		if _, forgotten, errs := p.sweepOne(m, p.Inventory.Items()); forgotten != 0 || len(errs) != 1 {
+			t.Errorf("forgot %d copies that are still on the drive, errors %v", forgotten, errs)
+		}
 	}
 	if got, _ := p.Store.PresenceOn("stick"); len(got) != 3 {
 		t.Errorf("the ledger has %d of 3 copies left", len(got))

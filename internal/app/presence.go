@@ -70,7 +70,7 @@ func (p *Pantry) sweep(only string) (SweepResult, error) {
 				v.ID, lastSeen(v)))
 			continue
 		}
-		n, forgotten, errs := p.sweepOne(v.Marker.Root, v.ID, items)
+		n, forgotten, errs := p.sweepOne(*v.Marker, items)
 		out.Media = append(out.Media, MediumSweep{ID: v.ID, Root: v.Marker.Root, Found: n, Looked: looked(p, v.ID, items)})
 		out.Checked = append(out.Checked, v.ID)
 		out.Confirmed += n
@@ -116,7 +116,8 @@ func lastSeen(v TargetView) string {
 // drive on every run is a cost nobody asked for. What this answers is narrower
 // and is the question the ledger needs: of the things we think are here, which
 // actually are?
-func (p *Pantry) sweepOne(root, targetID string, items []model.Item) (int, int, []error) {
+func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (int, int, []error) {
+	root, targetID := medium.Root, medium.ID
 	var errs []error
 	confirmed, forgotten := 0, 0
 
@@ -192,7 +193,7 @@ func (p *Pantry) sweepOne(root, targetID string, items []model.Item) (int, int, 
 				// ...unless it has just been unplugged, and this is the empty
 				// folder it was mounted on. Asked again for each one, because it
 				// can happen at any point, and once is enough to stop.
-				if m, err := target.Read(root); err != nil || m.ID != targetID {
+				if m, err := target.Read(root); err != nil || m.CID != medium.CID {
 					return confirmed, forgotten, append(errs, fmt.Errorf(
 						"%s went away while it was being looked at. What the ledger had for it is kept", targetID))
 				}
