@@ -107,7 +107,7 @@ reasons in it, and those reasons are the most valuable thing in the file.
 | Surface | Command | Role |
 |---|---|---|
 | Terminal | `status`, `list` | The outage-day view |
-| Static HTML | `export --html` | **The survival surface** — one self-contained file, readable off the drive on a machine with no code-pantry binary |
+| Static HTML | `export` | **The survival surface** — one self-contained file, readable off the drive on a machine with no code-pantry binary |
 | Web UI | `serve` | The everyday browsable view, on the LAN — **not built yet** |
 
 ## Where things are
@@ -162,31 +162,56 @@ mounted.
 
 ### Copying items onto a drive
 
-**Nothing copies your items onto a drive yet.** `place` only plans: it says
-what *would* go on each drive and why, with each item's path, and copies
-nothing, with or without `-dry-run`. Until copying is built, copy the plan
-yourself. `place -paths -id <drive>` prints the planned paths and nothing else,
-which is what `rsync --files-from` reads:
+```sh
+code-pantry place -dry-run              # what would go on each attached drive, and why
+code-pantry place                       # copy it
+code-pantry place -id fieldkit1         # one drive only, with or without -dry-run
+```
+
+`place` copies what each attached drive takes and doesn't already hold. It asks
+nothing and removes nothing, on any drive, whatever its mirror policy.
+
+- **Every file is read back from the drive** and compared before it counts, so a
+  stick that takes bytes and loses them is caught while you still have it in
+  your hand. The copy's checksum goes in the ledger, and the drive's catalogue
+  is rewritten.
+- **You can stop it,** or lose power. A new item is built under a `.part` name and
+  renamed when it is whole, and the next `place` carries on from there.
+- **What could never be made again goes first,** in case the drive fills up. An
+  item that doesn't fit in the free space, less the drive's `-reserve`, is
+  reported and skipped.
+- **A damaged copy isn't spread.** If the pantry's own file no longer matches its
+  recorded checksum, `place` says so and leaves the drive's copy as it was.
+- A drive in mode `report` or `frozen` is never written to.
+- The exit code is 2 if anything failed. Items without room don't count as
+  failures.
+
+Things worth knowing about what lands on the drive:
+
+- **`group:` is part of the path.** An item with `group: crews` goes in
+  `source/crews/`, `assets/crews/` or `critical-assets/crews/`.
+- **A `driver: git` item is a bare mirror, not a tool you can run.** It has no
+  readable files until someone runs `git clone` on it. If people need the
+  program itself, add a second item for its release binary.
+- **FAT32 can't hold a file of 4 GiB or more.** exFAT can. `place` refuses such a
+  file before writing any of it.
+- **Linux won't run a program straight off a FAT32 stick** as desktops mount
+  them. Copy it off first. exFAT and ext4 are fine.
+- Links are copied as the file they point at, because FAT and exFAT have none.
+
+To copy by hand instead, `place -paths -id <drive>` prints the planned paths and
+nothing else, which is what `rsync --files-from` reads:
 
 ```sh
 code-pantry place -paths -id fieldkit1 |
   rsync -rt --modify-window=2 --files-from=- /srv/pantry/ /media/you/FIELDKIT1/
 code-pantry scan        # records what is now on each attached drive
-code-pantry replicate   # rewrites each drive's catalogue (scan does this too)
 ```
 
-- **Copy into the drive's root, not a subfolder.** A copy counts only at the
-  same path it has under the pantry base, from the root of the drive, which is
-  where `place -paths` puts it. `scan` says how many items it found on each
-  drive, and where it looked when it found none.
-- **`-rt`, not `-a`, for FAT and exFAT sticks.** They have no Unix owners or
-  permissions to copy; `--modify-window=2` allows for FAT's two-second
-  timestamps, so an unchanged file is not copied again.
-- The source directory is the pantry base. This assumes the storage roots sit
-  under it, as in `examples/inventory.yaml`.
+Copy into the drive's root, since a copy counts only at the same path it has
+under the pantry base. `rsync` says it is skipping `code-pantry-latest`: that is
+a link beside the real binary, which is copied, so nothing is missing.
 
-Running `place` and `replicate` alone refreshes the catalogue on a drive, not
-its contents.
-
-Not built yet: carrying out a `place` plan, the claim audit, `pressure-plan`,
+Not built yet: removing extras from a hard mirror, topping a drive up, acting
+when a drive is plugged in, the claim audit, `pressure-plan`,
 and the served web UI.

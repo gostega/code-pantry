@@ -307,10 +307,11 @@ A medium that records no `location` counts as **unknown**, not as sharing a
 location with every other silent one — inventing a failure nobody has would be
 as bad as missing one they do.
 
-`code-pantry place` prints the plan: what would be copied to each attached
-medium and **why** (which pin, which label, which rule), what would be removed
-on a medium armed as a hard mirror, and what asks for more copies than any
-medium will accept.
+`code-pantry place` copies that onto each attached medium, reading every file
+back before it counts. `place -dry-run` prints the plan instead: what would be
+copied and **why** (which pin, which label, which rule), what would not fit, what
+would be removed on a medium armed as a hard mirror, and what asks for more
+copies than any medium will accept.
 
 ### Modes: two axes, again *(Q9)*
 
@@ -477,7 +478,7 @@ version stamp), and `make dev-publish` serves a development build on port
 | Surface | Command | Role |
 |---|---|---|
 | **Terminal** | `status`, `list`, `audit`, `pressure-plan` | The outage-day view. One-shot prints: readable over SSH, pipeable into `grep`. |
-| **Static HTML** | `export --html` | **The survival surface.** One self-contained file written next to the pantry, readable from the drive on a machine with no code-pantry binary at all. |
+| **Static HTML** | `export` | **The survival surface.** One self-contained file written next to the pantry, readable from the drive on a machine with no code-pantry binary at all. |
 | **Web UI** | `serve --addr :8438` | The everyday browsable view, on the LAN. |
 | **Interactive terminal** | bare `code-pantry`; `review`, `targets`, triage | Where a human **decides**. A bubbletea TUI — see ADR-0010. |
 
@@ -596,7 +597,7 @@ code-pantry must leave ITApp working, holding CIs that simply stop updating.
 
 **M1 — the shelf exists** *(soft-locked; a starting line, not a contract)*
 Config + settings · the four-file model · `kind`/`driver` schema with `git` + `raw` ·
-`scan` / `review` / `status` / `list` · git mirror sync · ledger · `export --html` ·
+`scan` / `review` / `status` / `list` · git mirror sync · ledger · `export` ·
 version stamp · Makefile · CI.
 *End state: point it at `/mnt/data`, run `sync`, and `status` tells you the truth.*
 

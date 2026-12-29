@@ -214,30 +214,6 @@ func planRows(pl app.Plan) ([]render.PlanRow, []render.PlanExtra, []render.PlanS
 	return wants, extras, short
 }
 
-// cmdPlace prints the placement plan.
-//
-// It copies nothing and removes nothing. Carrying a plan out is mode × fill,
-// which is the next task; until then `place` is the surface that lets you see
-// what arming a medium would actually do to it BEFORE it does it — which is
-// the right order for a tool whose destructive path is unattended by design.
-func cmdPlace(p *app.Pantry, dryRun, paths bool, only string) error {
-	pl, err := p.Plan()
-	if err != nil {
-		return err
-	}
-	if paths {
-		return placePaths(p, pl, only)
-	}
-	wants, extras, short := planRows(pl)
-	render.Plan(os.Stdout, wants, extras, short, pl.Problems, pl.Notes, true)
-	if !dryRun {
-		fmt.Println()
-		fmt.Println("Carrying this out is not built yet — it arrives with mode × fill and the two")
-		fmt.Println("mirror policies. `place` shows the plan and does nothing else in this build.")
-	}
-	return p.Flush()
-}
-
 func cmdReplicate(p *app.Pantry) error {
 	if !reportReplication(p) {
 		return nil

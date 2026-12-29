@@ -34,7 +34,10 @@ type ReplicaResult struct {
 // database on a stick is an invitation to run against it, and then there are two
 // disagreeing truths and a merge problem, which is exactly what ADR-0007 avoided
 // at the ITApp seam.
-func (p *Pantry) Replicate() ([]ReplicaResult, error) {
+func (p *Pantry) Replicate() ([]ReplicaResult, error) { return p.replicate("") }
+
+// replicate is Replicate, limited to one medium when only names it.
+func (p *Pantry) replicate(only string) ([]ReplicaResult, error) {
 	views, err := p.Targets()
 	if err != nil {
 		return nil, err
@@ -50,6 +53,9 @@ func (p *Pantry) Replicate() ([]ReplicaResult, error) {
 
 	var out []ReplicaResult
 	for _, v := range views {
+		if only != "" && v.ID != only {
+			continue
+		}
 		if v.ID == p.LocalTargetID {
 			continue // the pantry keeps the real ledger, not a snapshot of it
 		}

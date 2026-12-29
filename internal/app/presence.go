@@ -44,7 +44,10 @@ type MediumSweep struct {
 // left exactly as it was, with the date it was last seen, because a drive in a
 // drawer still holds what it held. The only thing that clears a copy is looking
 // at the medium it is on and not finding it.
-func (p *Pantry) Sweep() (SweepResult, error) {
+func (p *Pantry) Sweep() (SweepResult, error) { return p.sweep("") }
+
+// sweep is Sweep, limited to one medium when only names it.
+func (p *Pantry) sweep(only string) (SweepResult, error) {
 	var out SweepResult
 
 	views, err := p.Targets()
@@ -54,6 +57,9 @@ func (p *Pantry) Sweep() (SweepResult, error) {
 	items := p.Inventory.Items()
 
 	for _, v := range views {
+		if only != "" && v.ID != only {
+			continue
+		}
 		if v.ID == p.LocalTargetID {
 			// The pantry itself is covered by Scan, which also does discovery.
 			continue
