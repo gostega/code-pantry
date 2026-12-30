@@ -298,8 +298,12 @@ func (d Driver) fetch(ctx context.Context, a asset, dest, want string) (sum, act
 // server allows it and starting again cleanly when it does not. A web page is
 // refused before anything is written, unless pageOK.
 func (d Driver) download(ctx context.Context, a asset, part string, pageOK bool) error {
+	return d.downloadFrom(ctx, a, part, pageOK, true)
+}
+
+func (d Driver) downloadFrom(ctx context.Context, a asset, part string, pageOK, resume bool) error {
 	var have int64
-	if fi, err := os.Stat(part); err == nil && fi.Mode().IsRegular() {
+	if fi, err := os.Stat(part); err == nil && resume && fi.Mode().IsRegular() {
 		have = fi.Size()
 	}
 
@@ -339,6 +343,13 @@ func (d Driver) download(ctx context.Context, a asset, part string, pageOK bool)
 		// An error here comes back from the copy below, which says it better.
 		head, _ := body.Peek(512)
 		if isPage(resp.Header.Get("Content-Type"), head, !append_) {
+			if append_ {
+				// The rest of a file with the wrong label, or of a page that has
+				// taken its place? Only the beginning can tell. What is here
+				// already is kept until that has been seen.
+				resp.Body.Close()
+				return d.downloadFrom(ctx, a, part, pageOK, false)
+			}
 			return pageError(a.URL, resp.Request.URL)
 		}
 	}
@@ -407,7 +418,11 @@ func isPage(contentType string, head []byte, start bool) bool {
 			opening = bytes.TrimSpace(opening)
 		}
 	}
-	return bytes.HasPrefix(opening, []byte("<!doctype html")) || bytes.HasPrefix(opening, []byte("<html"))
+	if bytes.HasPrefix(opening, []byte("<!doctype html")) {
+		return true
+	}
+	rest, found := bytes.CutPrefix(opening, []byte("<html"))
+	return found && (len(rest) == 0 || strings.IndexByte("> \t\r\n/", rest[0]) >= 0) // and not <html-config>
 }
 
 // isPageName reports whether a file is meant to be a web page.

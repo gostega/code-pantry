@@ -36,6 +36,8 @@ func TestAWebPageIsNotKeptAsTheFile(t *testing.T) {
 	serve("/b.zip", "", []byte("<HTML lang=en>"))
 	serve("/f.zip", "application/octet-stream", []byte("<?xml version='1.0'?>\n<!-- saved -->\n<!DOCTYPE html>"))
 	serve("/g.svg", "image/svg+xml", []byte("<?xml version='1.0'?><!-- a <html> --><svg/>"))
+	serve("/h.xml", "application/xml", []byte("<?xml version='1.0'?><html-config/>"))
+	serve("/i.zip", "", []byte("<html\n lang=en>"))
 	serve("/c.md", "text/plain; charset=utf-8", []byte("<h1 align=center>Tool</h1>"))
 	serve("/d.md", "application/octet-stream", []byte("<h1 align=center>Tool</h1>"))
 	serve("/e.tmpl", "text/plain", page)
@@ -62,6 +64,8 @@ func TestAWebPageIsNotKeptAsTheFile(t *testing.T) {
 		"a page with no label":             {path: "/b.zip", says: "is a web page"},
 		"a page after a declaration":       {path: "/f.zip", says: "is a web page"},
 		"another kind of xml":              {path: "/g.svg", kept: "g.svg"},
+		"a tag that only starts like it":   {path: "/h.xml", kept: "h.xml"},
+		"a tag with its line broken":       {path: "/i.zip", says: "is a web page"},
 		"a readme that opens with a tag":   {path: "/c.md", kept: "c.md"},
 		"the same, with a vague label":     {path: "/d.md", kept: "d.md"},
 		"a page's source, labelled text":   {path: "/e.tmpl", kept: "e.tmpl"},
@@ -149,5 +153,34 @@ func TestAPasswordInAnAddressIsNotPrinted(t *testing.T) {
 		if res.Err == nil || strings.Contains(res.Err.Error(), "hunter2") || !strings.Contains(res.Err.Error(), path) {
 			t.Errorf("%s: %v", path, res.Err)
 		}
+	}
+}
+
+// The rest of a file that is wrongly labelled as a page can look like text, and
+// so can the rest of a page that has taken the file's place.
+func TestResumingUnderAWrongLabel(t *testing.T) {
+	file := "\x00\x01" + strings.Repeat("A", 1024)
+	page := "<!doctype html>" + strings.Repeat("log in ", 200)
+	for name, tc := range map[string]struct{ body, want, part string }{
+		"the file": {body: file, want: file},
+		"a page":   {body: page, part: file[:2]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				http.ServeContent(w, r, "", time.Time{}, strings.NewReader(tc.body))
+			}))
+			defer srv.Close()
+			dest := t.TempDir()
+			part := filepath.Join(dest, "disk.iso.part")
+			os.WriteFile(part, []byte(file[:2]), 0o644)
+			Driver{}.Sync(context.Background(), Request{Name: "item", URL: srv.URL + "/disk.iso"}, dest)
+			if b, _ := os.ReadFile(filepath.Join(dest, "disk.iso")); string(b) != tc.want {
+				t.Errorf("%d bytes of file, want %d", len(b), len(tc.want))
+			}
+			if b, _ := os.ReadFile(part); string(b) != tc.part {
+				t.Errorf("%d bytes of partial download, want %d", len(b), len(tc.part))
+			}
+		})
 	}
 }
