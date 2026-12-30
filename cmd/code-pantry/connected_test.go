@@ -87,8 +87,8 @@ func TestTheAlertForADriveThatShouldBeConnected(t *testing.T) {
 	cp(2, "connected", "-notify")
 	desktop(true)
 	cp(2, "connected", "-notify")
-	if a := alerts(); len(a) != 1 {
-		t.Errorf("a day later, again: %q", a)
+	if a := alerts(); len(a) != 2 || !strings.Contains(a[0], "|Notify|") || !strings.Contains(a[1], "|CloseNotification|u|7|") {
+		t.Errorf("a day later, again, and the old one taken down: %q", a)
 	}
 
 	// Every run that looks at the drives.
@@ -111,7 +111,20 @@ func TestTheAlertForADriveThatShouldBeConnected(t *testing.T) {
 		t.Error(out)
 	}
 
+	// Back and gone again while no desktop could be told of either.
 	os.Rename(drive+"-away", drive)
+	desktop(false)
+	cp(0, "connected", "-notify")
+	desktop(true)
+	os.Rename(drive, drive+"-away")
+	cp(2, "connected", "-notify")
+	if a := alerts(); len(a) != 2 || !strings.Contains(a[0], "is not connected") || !strings.Contains(a[1], "|CloseNotification|u|7|") {
+		t.Errorf("a new loss is a new alert: %q", a)
+	}
+	os.Rename(drive+"-away", drive)
+	desktop(false)
+	cp(0, "connected", "-notify")
+	desktop(true)
 	cp(0, "connected", "-notify")
 	if a := alerts(); len(a) != 1 || !strings.Contains(a[0], "|7|drive-removable-media|Desk disk is connected again|") {
 		t.Errorf("want the alert replaced: %q", a)
@@ -179,6 +192,40 @@ esac
 		t.Errorf("systemd is told once: %q", b)
 	}
 	cp(0, "target", "set", "-always-connected=false", "desk")
+	alerts()
+
+	// The setting goes to the drive at the path, with or without something else
+	// in the command that turns out to change nothing.
+	os.Rename(moved+"-away", drive)
+	cp(0, "target", "set", "-label", "Desk disk", "-always-connected", drive)
+	if out := cp(0, "connected"); !strings.Contains(out, "connected, at "+drive) {
+		t.Errorf("it is looked for where it is now: %s", out)
+	}
+	cp(0, "target", "add", "-always-connected=false", drive)
+	if out := cp(0, "connected"); !strings.Contains(out, "no drive is set") {
+		t.Errorf("turned off by target add: %s", out)
+	}
+	cp(0, "target", "add", "-always-connected", drive)
+	double := filepath.Join(dir, "double")
+	os.Mkdir(double, 0o755)
+	os.WriteFile(filepath.Join(double, ".code-pantry-target"), []byte("cid: 01JQ8ZM4P8QRSTVWXYZ0123456\nid: desk\nlabel: Desk disk\n"), 0o644)
+	if out := cp(1, "target", "set", "-label", "Desk disk", "-always-connected=false", double); !strings.Contains(out, "already belongs") {
+		t.Errorf("another drive with the same id changed the setting: %s", out)
+	}
+	cp(0, "target", "set", "-always-connected=false", "desk")
+
+	// A cid is read off the drive, and may be written to reach another file.
+	crafted, mine := filepath.Join(dir, "crafted"), filepath.Join(dir, "mine.txt")
+	os.Mkdir(crafted, 0o755)
+	os.WriteFile(mine, []byte("7"), 0o644)
+	os.MkdirAll(filepath.Join(run, "code-pantry"), 0o700)
+	os.WriteFile(filepath.Join(crafted, ".code-pantry-target"), []byte("cid: x/../../../mine.txt\nid: crafted\n"), 0o644)
+	cp(0, "target", "add", "-always-connected", crafted)
+	cp(0, "connected", "-notify")
+	if _, err := os.Stat(mine); err != nil {
+		t.Errorf("a drive's cid had a file outside the alerts removed: %v", err)
+	}
+	cp(0, "target", "set", "-always-connected=false", "crafted")
 	alerts()
 
 	// The check itself cannot be made, which must not pass for good news.

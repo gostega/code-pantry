@@ -119,8 +119,8 @@ func cmdTargetAdd(p *app.Pantry, root string, opts app.AddTargetOptions, assumeY
 			return err
 		}
 		fmt.Printf("%s is target %q, and the pantry now looks for it here. Nothing on it was changed.\n", root, existing.ID)
-		if opts.AlwaysConnected {
-			return setAlwaysConnected(p, existing.ID, true)
+		if on := targetChangeFromFlags().AlwaysConnected; on != nil {
+			return setAlwaysConnected(p, existing.ID, *on)
 		}
 		checkConnectedSoon(p, existing.ID)
 		return p.Flush()
@@ -360,15 +360,13 @@ func cmdTargetSet(p *app.Pantry, root string, c app.TargetChange, assumeYes bool
 	if err != nil {
 		return err
 	}
-	if c.AlwaysConnected != nil && c.MarkerUntouched() {
-		if err := p.RegisterTarget(before); err != nil {
-			return err
-		}
-		return setAlwaysConnected(p, before.ID, *c.AlwaysConnected)
-	}
 	after := c.Apply(before)
 	changes := markerDiff(before, after)
 	if len(changes) == 0 && c.AlwaysConnected != nil {
+		// The setting is kept by id, so this has to be the drive that has the id.
+		if err := p.RegisterTarget(before); err != nil {
+			return err
+		}
 		return setAlwaysConnected(p, before.ID, *c.AlwaysConnected)
 	}
 	if len(changes) == 0 {

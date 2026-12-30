@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/gostega/code-pantry/internal/app"
 	"github.com/gostega/code-pantry/internal/ledger"
+	"github.com/gostega/code-pantry/internal/model"
 )
 
 // connectedUnit is what `make install-connected` installs: it runs the check.
@@ -51,7 +53,7 @@ func cmdConnected(p *app.Pantry, notify bool) error {
 	for _, d := range gone {
 		away[d.ID] = true
 		if notify {
-			alertFor(d.CID).raise(d.Name()+" is not connected",
+			alertFor(fileName(d.CID)).raise(d.Name()+" is not connected",
 				"It should always be. "+upperFirst(d.Why)+". Last seen "+lastSeen(d.Target)+".")
 			watchMount(d.Target, false)
 		}
@@ -62,7 +64,7 @@ func cmdConnected(p *app.Pantry, notify bool) error {
 		}
 		fmt.Printf("%s is connected, at %s\n", t.ID, t.Root)
 		if notify {
-			alertFor(t.CID).clear(app.Disconnected{Target: t}.Name()+" is connected again", "It is at "+t.Root+".")
+			alertFor(fileName(t.CID)).clear(app.Disconnected{Target: t}.Name()+" is connected again", "It is at "+t.Root+".")
 			watchMount(t, true)
 		}
 	}
@@ -139,17 +141,32 @@ func alertFor(key string) alert {
 	return alert{filepath.Join(dir, "code-pantry", "alert-"+key)}
 }
 
+// fileName is a drive's cid as part of the name of a file or a unit. The cid is
+// read off the drive, so it may be anything, "../" included.
+func fileName(cid string) string {
+	if model.ValidCID(cid) == nil {
+		return cid
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(cid)))[:26]
+}
+
 const repeatAlert = 24 * time.Hour
 
 func (a alert) raise(title, body string) {
-	if _, when := a.shown(); !when.IsZero() && time.Since(when) < repeatAlert {
+	last, when := a.shown()
+	if !when.IsZero() && time.Since(when) < repeatAlert {
 		return
 	}
-	id := tellDesktop(0, true, title, body)
-	if id == 0 {
+	id, ok := tellDesktop(0, true, title, body)
+	if !ok {
 		// Nobody saw it, so the next check tries again.
 		fmt.Fprintln(os.Stderr, "note: the alert could not be shown: no desktop here took it")
 		return
+	}
+	if last != 0 {
+		// A new one, and not the old one changed, which most desktops do without
+		// showing it again. The old one would stay up after the drive is back.
+		closeOnDesktop(last)
 	}
 	if a.file == "" {
 		return
@@ -164,7 +181,12 @@ func (a alert) clear(title, body string) {
 	if when.IsZero() {
 		return
 	}
-	tellDesktop(id, false, title, body)
+	if _, ok := tellDesktop(id, false, title, body); !ok {
+		// The old one may still be up, so it is kept in mind for the next check to
+		// clear. It counts as long past, so that it doesn't silence a new loss.
+		_ = os.Chtimes(a.file, time.Unix(0, 0), time.Unix(0, 0))
+		return
+	}
 	_ = os.Remove(a.file)
 }
 
@@ -208,7 +230,7 @@ func watchMount(t ledger.Target, here bool) {
 	if err != nil || say(systemctl, "--user", "show", "-P", "LoadState", connectedUnit) != "loaded" {
 		return
 	}
-	unit := "code-pantry-gone-" + strings.ToLower(t.CID) + ".service"
+	unit := "code-pantry-gone-" + strings.ToLower(fileName(t.CID)) + ".service"
 	mount := say("systemd-escape", "--path", "--suffix=mount", at)
 	if mount == "" {
 		return
@@ -275,7 +297,7 @@ func setAlwaysConnected(p *app.Pantry, id string, on bool) error {
 		fmt.Printf("%s may be unplugged again. When it is, runs skip it.\n", id)
 		if t, found, err := p.Store.TargetByID(id); err == nil && found {
 			// Turned on again later, it starts afresh.
-			alertFor(t.CID).clear(app.Disconnected{Target: t}.Name()+" no longer has to be connected", "Runs skip it while it is away.")
+			alertFor(fileName(t.CID)).clear(app.Disconnected{Target: t}.Name()+" no longer has to be connected", "Runs skip it while it is away.")
 		}
 	}
 	checkConnectedSoon(p, id)
