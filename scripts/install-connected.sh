@@ -43,6 +43,9 @@ case "$MODE" in
 [Unit]
 Description=code-pantry — check the drives that should always be connected
 Documentation=https://github.com/gostega/code-pantry
+# systemd stops starting a unit that is started often, and a drive on a loose
+# cable does that. The last loss is the one that matters.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -78,6 +81,10 @@ UNITFILE
   uninstall)
     systemctl --user disable --now "$UNIT.timer" 2>/dev/null || true
     rm -f "${UNIT_DIR:?}/${UNIT:?}.service" "${UNIT_DIR:?}/${UNIT:?}.timer"
+    # what makes a returning drive start the check, for this login session
+    if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+      rm -f "$XDG_RUNTIME_DIR"/systemd/user/*.mount.wants/"${UNIT:?}.service"
+    fi
     systemctl --user daemon-reload 2>/dev/null || true
     echo "removed $UNIT_DIR/$UNIT.{service,timer} — no more alerts on screen"
     echo "Runs still report a missing drive, until: code-pantry target set -always-connected=false <drive>"

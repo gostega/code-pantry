@@ -64,7 +64,9 @@ func TestTheAlertForADriveThatShouldBeConnected(t *testing.T) {
 
 	os.Rename(drive, drive+"-away")
 	desktop(false)
-	cp(2, "connected", "-notify")
+	if out := cp(2, "connected", "-notify"); !strings.Contains(out, "could not be shown") {
+		t.Errorf("nobody saw it, and nothing says so: %s", out)
+	}
 	desktop(true)
 	cp(2, "connected", "-notify") // nobody saw the first one
 	a := alerts()
@@ -119,9 +121,64 @@ func TestTheAlertForADriveThatShouldBeConnected(t *testing.T) {
 	// Gone for good.
 	os.Rename(drive, drive+"-away")
 	cp(2, "status")
+	cp(2, "connected", "-notify")
+	alerts()
+	if out := cp(1, "target", "set", "-always-connected=false", drive); !strings.Contains(out, "-always-connected=false desk") {
+		t.Errorf("the pantry knows which drive that was: %s", out)
+	}
+	cp(0, "target", "set", "-always-connected=false", "desk")
+	if a := alerts(); len(a) != 1 || !strings.Contains(a[0], "no longer has to be connected") {
+		t.Errorf("the alert that is up is out of date: %q", a)
+	}
+	cp(0, "target", "set", "-always-connected", "desk")
+	cp(2, "connected", "-notify")
+	if a := alerts(); len(a) != 1 || !strings.Contains(a[0], "is not connected") {
+		t.Errorf("turned on again, it starts afresh: %q", a)
+	}
 	cp(0, "target", "set", "-always-connected=false", "desk")
 	cp(0, "status")
 	cp(0, "connected", "-notify")
+	alerts()
+
+	// Somewhere else, under a name with a space in it. What is printed can be pasted.
+	moved := filepath.Join(dir, "DESK 1")
+	os.Rename(drive+"-away", moved)
+	if out := cp(0, "target", "add", moved); !strings.Contains(out, `is target "desk"`) {
+		t.Error(out)
+	}
+	if out := cp(1, "target", "add", "-yes", "-label", "New", moved); !strings.Contains(out, "target set '"+moved+"'") {
+		t.Errorf("what was asked for was not done: %s", out)
+	}
+
+	// With the units installed, each check sees to it that the drive's return
+	// starts the next one.
+	started := filepath.Join(dir, "started")
+	script("systemctl", `case "$*" in
+*LoadState*) echo loaded;;
+*FragmentPath*) echo /units/code-pantry-connected.service;;
+*daemon-reload*|*start*) echo "$*" >> `+started+`;;
+*) exit 1;;
+esac
+`)
+	script("systemd-run", "exit 0\n")
+	script("systemd-escape", "echo media-desk.mount\n")
+	cp(0, "target", "set", "-always-connected", "desk")
+	cp(0, "target", "add", moved)
+	if b, _ := os.ReadFile(started); strings.Count(string(b), "start --no-block code-pantry-connected.service") != 2 {
+		t.Errorf("a drive that has moved is to be watched there at once: %q", b)
+	}
+	os.Remove(started)
+	os.Rename(moved, moved+"-away")
+	cp(2, "connected", "-notify")
+	cp(2, "connected", "-notify")
+	link := filepath.Join(run, "systemd", "user", "media-desk.mount.wants", "code-pantry-connected.service")
+	if to, err := os.Readlink(link); to != "/units/code-pantry-connected.service" {
+		t.Errorf("%q, %v", to, err)
+	}
+	if b, _ := os.ReadFile(started); string(b) != "--user daemon-reload\n" {
+		t.Errorf("systemd is told once: %q", b)
+	}
+	cp(0, "target", "set", "-always-connected=false", "desk")
 	alerts()
 
 	// The check itself cannot be made, which must not pass for good news.

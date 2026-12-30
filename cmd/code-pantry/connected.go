@@ -53,6 +53,7 @@ func cmdConnected(p *app.Pantry, notify bool) error {
 		if notify {
 			alertFor(d.CID).raise(d.Name()+" is not connected",
 				"It should always be. "+upperFirst(d.Why)+". Last seen "+lastSeen(d.Target)+".")
+			watchMount(d.Target, false)
 		}
 	}
 	for _, t := range all {
@@ -62,7 +63,7 @@ func cmdConnected(p *app.Pantry, notify bool) error {
 		fmt.Printf("%s is connected, at %s\n", t.ID, t.Root)
 		if notify {
 			alertFor(t.CID).clear(app.Disconnected{Target: t}.Name()+" is connected again", "It is at "+t.Root+".")
-			watchMount(t)
+			watchMount(t, true)
 		}
 	}
 	if printDisconnected(os.Stdout, gone) {
@@ -145,8 +146,13 @@ func (a alert) raise(title, body string) {
 		return
 	}
 	id := tellDesktop(0, true, title, body)
-	if id == 0 || a.file == "" {
-		return // nobody saw it, so the next check tries again
+	if id == 0 {
+		// Nobody saw it, so the next check tries again.
+		fmt.Fprintln(os.Stderr, "note: the alert could not be shown: no desktop here took it")
+		return
+	}
+	if a.file == "" {
+		return
 	}
 	if err := os.MkdirAll(filepath.Dir(a.file), 0o700); err == nil {
 		_ = os.WriteFile(a.file, []byte(strconv.Itoa(id)), 0o600)
@@ -181,11 +187,14 @@ func alertUnchecked(err error) {
 }
 
 // watchMount has systemd run the check again the moment a drive's mount goes
-// away: a unit that does nothing but belong to the mount, and that starts the
-// check when it is stopped. Without systemd, or if this fails, the timer is
-// what notices.
-func watchMount(t ledger.Target) {
-	at := app.MountPoint(t.Root)
+// away or comes back. Going away is noticed by a unit that does nothing but
+// belong to the mount, and that starts the check when it is stopped. Without
+// systemd, or if this fails, the timer is what notices.
+func watchMount(t ledger.Target, here bool) {
+	at := t.Root // where it was, for one that is away
+	if here {
+		at = app.MountPoint(t.Root)
+	}
 	if at == "" || at == "/" {
 		return // a folder, and not a drive that can leave
 	}
@@ -201,7 +210,16 @@ func watchMount(t ledger.Target) {
 	}
 	unit := "code-pantry-gone-" + strings.ToLower(t.CID) + ".service"
 	mount := say("systemd-escape", "--path", "--suffix=mount", at)
-	if mount == "" || say(systemctl, "--user", "is-active", unit) == "active" {
+	if mount == "" {
+		return
+	}
+	if link := returnLink(mount); link != "" {
+		// The link fails when it is there already, and then there is nothing to tell.
+		if os.MkdirAll(filepath.Dir(link), 0o755) == nil && os.Symlink(say(systemctl, "--user", "show", "-P", "FragmentPath", connectedUnit), link) == nil {
+			say(systemctl, "--user", "daemon-reload")
+		}
+	}
+	if !here || say(systemctl, "--user", "is-active", unit) == "active" {
 		return
 	}
 	out, err := exec.CommandContext(ctx, "systemd-run", "--user", "--quiet", "--collect", "--unit="+unit,
@@ -212,6 +230,18 @@ func watchMount(t ledger.Target) {
 		fmt.Fprintf(os.Stderr, "note: %s going away will be noticed by the timer, and not at once: %v: %s\n",
 			t.ID, err, strings.TrimSpace(string(out)))
 	}
+}
+
+// returnLink makes a mount want the check, so that systemd starts it whenever the
+// mount appears. Without it, a drive that came back and went again between two
+// checks would look as if it had never been back, and its second loss would be
+// covered by the alert for the first. It lasts as long as the login session.
+func returnLink(mount string) string {
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "systemd", "user", mount+".wants", connectedUnit)
 }
 
 // checkConnectedSoon starts the installed check, if there is one, so that a drive
@@ -243,6 +273,10 @@ func setAlwaysConnected(p *app.Pantry, id string, on bool) error {
 		}
 	} else {
 		fmt.Printf("%s may be unplugged again. When it is, runs skip it.\n", id)
+		if t, found, err := p.Store.TargetByID(id); err == nil && found {
+			// Turned on again later, it starts afresh.
+			alertFor(t.CID).clear(app.Disconnected{Target: t}.Name()+" no longer has to be connected", "Runs skip it while it is away.")
+		}
 	}
 	checkConnectedSoon(p, id)
 	return p.Flush()

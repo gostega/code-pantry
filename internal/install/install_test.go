@@ -294,7 +294,8 @@ func TestInstallConnectedWritesAUnitAndATimerAndStartsNeither(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	env := []string{"HOME=" + home}
+	session := filepath.Join(home, "run")
+	env := []string{"HOME=" + home, "XDG_RUNTIME_DIR=" + session}
 	units := filepath.Join(home, ".config", "systemd", "user")
 	script := filepath.Join(root, "scripts", "install-connected.sh")
 
@@ -316,11 +317,20 @@ func TestInstallConnectedWritesAUnitAndATimerAndStartsNeither(t *testing.T) {
 	if want := `ExecStart="` + bin + `" -inventory ` + quoted + ` -config ` + quoted + ` connected -notify`; !strings.Contains(string(b), want+"\n") {
 		t.Errorf("want %s\n%s", want, b)
 	}
+	if !strings.Contains(string(b), "\nStartLimitIntervalSec=0\n") {
+		t.Errorf("a drive that comes and goes would use up its starts, and then go in silence:\n%s", b)
+	}
 	if _, err := os.Stat(filepath.Join(units, "code-pantry-connected.timer")); err != nil {
 		t.Error(err)
 	}
+	link := filepath.Join(session, "systemd", "user", "media-desk.mount.wants", "code-pantry-connected.service")
+	os.MkdirAll(filepath.Dir(link), 0o755)
+	os.Symlink(filepath.Join(units, "code-pantry-connected.service"), link)
 	if out, err := run(t, root, env, "bash", script, "uninstall"); err != nil {
 		t.Errorf("%v\n%s", err, out)
+	}
+	if _, err := os.Lstat(link); err == nil {
+		t.Error("a returning drive would still ask for the check")
 	}
 	if left, _ := os.ReadDir(units); len(left) != 0 {
 		t.Errorf("uninstall left %v", left)

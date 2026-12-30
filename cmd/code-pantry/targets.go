@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/gostega/code-pantry/internal/app"
@@ -91,7 +92,7 @@ func cmdTargetShow(p *app.Pantry, root string) error {
 	}
 	if len(m.Accepts.Labels) == 0 && m.Accepts.Where == "" {
 		fmt.Println("  takes         nothing by policy — only items that pin it by id.")
-		fmt.Println("                code-pantry target set " + root + " -where '…'   to change that")
+		fmt.Println("                code-pantry target set " + app.ShellQuote(root) + " -where '…'   to change that")
 	}
 	if m.Armed() {
 		fmt.Println()
@@ -112,7 +113,18 @@ func cmdTargetAdd(p *app.Pantry, root string, opts app.AddTargetOptions, assumeY
 	}
 	// A medium that is already a target only has its path refreshed, which
 	// changes nothing on it, so there is nothing to confirm.
-	_, readErr := target.Read(root)
+	existing, readErr := target.Read(root)
+	if readErr == nil && (opts.ID == "" || opts.ID == existing.ID) && targetChangeFromFlags().MarkerUntouched() {
+		if err := p.RegisterTarget(existing); err != nil {
+			return err
+		}
+		fmt.Printf("%s is target %q, and the pantry now looks for it here. Nothing on it was changed.\n", root, existing.ID)
+		if opts.AlwaysConnected {
+			return setAlwaysConnected(p, existing.ID, true)
+		}
+		checkConnectedSoon(p, existing.ID)
+		return p.Flush()
+	}
 	if !assumeYes && errors.Is(readErr, target.ErrNoMarker) {
 		ok, err := confirmTarget(root, opts)
 		if err != nil {
@@ -291,6 +303,24 @@ func targetChangeFromFlags() app.TargetChange {
 	return c
 }
 
+// lastSeenAt is the id of the drive the pantry remembers at a path, or "".
+func lastSeenAt(p *app.Pantry, root string) string {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return ""
+	}
+	all, err := p.Store.Targets()
+	if err != nil {
+		return ""
+	}
+	for _, t := range all {
+		if t.Root == root && t.ID != p.LocalTargetID {
+			return t.ID
+		}
+	}
+	return ""
+}
+
 // cmdTargetSet changes what an existing target takes.
 //
 // It is confirmed like `target add`, for the same reason: what a medium may be
@@ -321,7 +351,11 @@ func cmdTargetSet(p *app.Pantry, root string, c app.TargetChange, assumeYes bool
 		}
 	}
 	if errors.Is(err, target.ErrNoMarker) {
-		return fmt.Errorf("%s is not a target yet — use: code-pantry target add %s", root, root)
+		if id := lastSeenAt(p, root); id != "" {
+			return fmt.Errorf("%s is not at %s now. While it is away, use its id, and only -always-connected "+
+				"can be changed: code-pantry target set -always-connected=false %s", id, root, id)
+		}
+		return fmt.Errorf("%s is not a target yet — use: code-pantry target add %s", root, app.ShellQuote(root))
 	}
 	if err != nil {
 		return err

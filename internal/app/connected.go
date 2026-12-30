@@ -90,7 +90,7 @@ func whyGone(t ledger.Target) string {
 		return "it cannot be read: " + err.Error()
 	}
 	if at := mountedMedium(t.CID); at != "" {
-		return fmt.Sprintf("it is at %s now, and not at %s. To tell the pantry: code-pantry target add %s", at, t.Root, at)
+		return fmt.Sprintf("it is at %s now, and not at %s. To tell the pantry: code-pantry target add %s", at, t.Root, ShellQuote(at))
 	}
 	return "it is not at " + t.Root
 }

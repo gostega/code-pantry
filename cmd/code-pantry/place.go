@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/gostega/code-pantry/internal/app"
@@ -255,19 +254,9 @@ func printUntouched(p *app.Pantry, notes []app.MediumNote) {
 		fmt.Printf("  %s: place writes nothing to it, because %s\n", n.TargetID, n.Why)
 		if n.Mode == target.ModeReport {
 			fmt.Printf("    to copy it by hand:\n    code-pantry place -paths -id %s | rsync -rt --modify-window=2 --files-from=- %s %s\n",
-				n.TargetID, shellQuote(p.Settings.Base+"/"), shellQuote(n.Root+"/"))
+				n.TargetID, app.ShellQuote(p.Settings.Base+"/"), app.ShellQuote(n.Root+"/"))
 		}
 	}
-}
-
-// shellQuote makes a path one word of a command somebody will paste.
-func shellQuote(s string) string {
-	if !strings.ContainsFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+:@%", r))
-	}) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func placeDryRun(ctx context.Context, p *app.Pantry, only string) error {

@@ -151,7 +151,7 @@ func (p *Pantry) AddTarget(root string, opts AddTargetOptions) (target.Marker, e
 		}
 		return existing, fmt.Errorf("%s is already target %q — its remembered path is now up to date, "+
 			"and nothing else was changed. To change what it takes, use: code-pantry target set %s -where …",
-			root, existing.ID, root)
+			root, existing.ID, ShellQuote(root))
 	} else if !errors.Is(err, target.ErrNoMarker) {
 		return m, err
 	}
@@ -343,7 +343,7 @@ func (c TargetChange) Apply(m target.Marker) target.Marker {
 func (p *Pantry) SetTarget(root string, c TargetChange) (before, after target.Marker, err error) {
 	before, err = target.Read(root)
 	if errors.Is(err, target.ErrNoMarker) {
-		return before, before, fmt.Errorf("%s is not a target yet — use: code-pantry target add %s", root, root)
+		return before, before, fmt.Errorf("%s is not a target yet — use: code-pantry target add %s", root, ShellQuote(root))
 	}
 	if err != nil {
 		return before, before, err
@@ -365,4 +365,14 @@ func (p *Pantry) SetTarget(root string, c TargetChange) (before, after target.Ma
 		return before, after, err
 	}
 	return before, after, p.SetAlwaysConnected(after.ID, *c.AlwaysConnected)
+}
+
+// ShellQuote makes a path one word of a command somebody will paste.
+func ShellQuote(s string) string {
+	if !strings.ContainsFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+:@%", r))
+	}) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

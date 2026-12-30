@@ -26,11 +26,14 @@ no deletion, and the rest of the run carries on. Runs that look at the drives na
 it last, and exit 2.
 
 **The OS notices, as in ADR-0009.** `code-pantry connected` looks once and exits.
-Two things run it, both in the user's own systemd and neither as root:
+Three things run it, all in the user's own systemd and none as root:
 
 - a unit bound to the drive's mount, which does nothing until the mount goes and
   then starts the check. It is made by the check itself, each time it finds the
   drive connected
+- the mount itself when it comes back, by a link that makes it want the check. This
+  clears the alert, so that a drive on a loose cable is announced each time it goes.
+  Without it, a loss soon after a return looks like the first loss still going on
 - a timer, for a drive that was never there when the session began, and for
   whatever the first one misses
 
