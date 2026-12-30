@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -108,7 +109,7 @@ func Check(ctx context.Context, dir string) error {
 		return errBorrows
 	}
 	if err := fsck(ctx, dir); err != nil {
-		return err
+		return mayRead(filepath.Join(dir, "objects"), err)
 	}
 	return named(ctx, dir)
 }
@@ -129,6 +130,27 @@ var errBorrows = Fault{"it borrows objects from another folder (objects/info/alt
 var notAboutTheMirror = []string{
 	"unknown repository extension", "Expected git repo version", "dubious ownership",
 	"ermission denied", "ut of memory", "annot allocate memory", "oo many open files",
+}
+
+// mayRead turns a bad answer into none when there are objects that this user is
+// not allowed to read. git reports those as missing or broken.
+func mayRead(objects string, answer error) error {
+	err := filepath.WalkDir(objects, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			var f *os.File
+			if f, err = os.Open(p); err == nil {
+				f.Close()
+			}
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return answer
 }
 
 func verdict(says string) error {

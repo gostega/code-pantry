@@ -265,6 +265,17 @@ func TestAFailureToCheckIsNotDamage(t *testing.T) {
 		m := mirrorOf(t)
 		os.Chmod(filepath.Join(m, "HEAD"), 0)
 		check(t, m)
+
+		m = mirrorOf(t)
+		gitIn(t, m, "repack", "-adq")
+		packs, _ := filepath.Glob(filepath.Join(m, "objects", "pack", "*"))
+		for _, p := range packs {
+			os.Chmod(p, 0)
+		}
+		check(t, m)
+		if err := Check(context.Background(), m); err == nil || isFault(err) {
+			t.Errorf("Check: %v", err)
+		}
 	})
 	t.Run("no drive", func(t *testing.T) { check(t, filepath.Join(t.TempDir(), "gone")) })
 }

@@ -82,7 +82,7 @@ func CheckApart(ctx context.Context, dir string) error {
 	}
 	at := "GIT_OBJECT_DIRECTORY=" + objects
 	if err := fsck(ctx, tmp, at); err != nil {
-		return err
+		return mayRead(objects, err)
 	}
 	return named(ctx, tmp, at)
 }
