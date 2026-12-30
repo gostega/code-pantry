@@ -182,9 +182,13 @@ func (m Model) run(action string) tea.Cmd {
 			if err := p.Flush(); err != nil {
 				return doneMsg{action: action, err: err}
 			}
-			return doneMsg{action: action, note: fmt.Sprintf(
+			note := fmt.Sprintf(
 				"%d claimed, %d discoveries, %d copies confirmed on other media, %d cleared",
-				res.Claimed, len(res.Discoveries), sw.Confirmed, res.Forgotten+sw.Forgotten)}
+				res.Claimed, len(res.Discoveries), sw.Confirmed, res.Forgotten+sw.Forgotten)
+			if n := len(res.Changed) + len(sw.Changed); n > 0 {
+				note = fmt.Sprintf("%d COPIES HAVE CHANGED since they were recorded — `code-pantry scan` lists them; ", n) + note
+			}
+			return doneMsg{action: action, note: note}
 
 		case "sync":
 			// Cancellation is wired to the context rather than to a prompt:

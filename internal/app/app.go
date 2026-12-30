@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gostega/code-pantry/internal/config"
+	"github.com/gostega/code-pantry/internal/digest"
 	"github.com/gostega/code-pantry/internal/drivers"
 	gitdriver "github.com/gostega/code-pantry/internal/drivers/git"
 	rawdriver "github.com/gostega/code-pantry/internal/drivers/raw"
@@ -50,6 +51,13 @@ type Pantry struct {
 	// base has not been through init since markers arrived; it is a normal
 	// state, not a broken one.
 	LocalMarker *target.Marker
+
+	// synced is the version this run's sync brought each item to, for the scan
+	// that follows it to record.
+	synced map[string]string
+
+	// Accept is an item whose changed bytes somebody has said are right.
+	Accept string
 
 	// TargetID is the id init should give this pantry's own medium.
 	TargetID string
@@ -409,7 +417,9 @@ type ScanResult struct {
 	Forgotten   int
 	Discoveries []scan.Discovery
 	Misplaced   []Misplacement
-	Errors      []error
+	// Changed is items whose bytes are no longer the ones recorded.
+	Changed []Changed
+	Errors  []error
 }
 
 // Misplacement is an item whose bytes are not where the inventory now says they
@@ -446,7 +456,11 @@ func (p *Pantry) Scan() (ScanResult, error) {
 	claimedBy := map[string]string{}
 	expected := map[string]string{}
 	byCID := map[string]string{}
+	declared := map[string]string{} // checksums somebody wrote in the inventory
 	for _, it := range items {
+		if sum, err := digest.Normalise(it.Checksum); err == nil {
+			declared[it.Name] = sum
+		}
 		claimedBy[it.RelPath()] = it.Name
 		expected[it.Name] = it.RelPath()
 		byCID[it.CID] = it.Name
@@ -536,16 +550,23 @@ func (p *Pantry) Scan() (ScanResult, error) {
 				SizeBytes: at.SizeBytes, Matched: "ledger",
 			})
 		}
+		foundCIDs[cid] = true
 		// The presence row records where the bytes ACTUALLY are. The ledger is
 		// fact; recording the path the inventory wishes they were at would make
 		// it agree with intent by lying about reality.
-		if err := p.Store.RecordPresence(ledger.Presence{
-			CID: cid, TargetID: p.LocalTargetID, Path: at.RelPath,
-			SizeBytes: at.SizeBytes, SHA256: at.SHA256, Version: p.mirrorVersion(cid, at),
-		}); err != nil {
+		changed, err := p.observe(name, seen{
+			at: ledger.Presence{
+				CID: cid, TargetID: p.LocalTargetID, Path: at.RelPath,
+				SizeBytes: at.SizeBytes, SHA256: at.SHA256, Version: p.mirrorVersion(cid, at),
+			},
+			full: at.Path, git: at.IsGitDir, files: at.Files, trusted: declared[name],
+		})
+		if err != nil {
 			out.Errors = append(out.Errors, err)
 		}
-		foundCIDs[cid] = true
+		if changed != nil {
+			out.Changed = append(out.Changed, *changed)
+		}
 	}
 
 	// What the scan stopped finding matters as much as what it found. Without
@@ -759,6 +780,18 @@ func (p *Pantry) recordSynced(it model.Item, r drivers.Result) error {
 	cid, ok := p.Store.FindByName(it.Name)
 	if !ok {
 		return nil
+	}
+	if had, ok := p.Store.PresenceAt(cid, p.LocalTargetID); ok && r.SHA256 == "" && had.SHA256 != "" {
+		// The driver did not read everything that is there, so it cannot say
+		// that a new size is a sound one. The scan that follows can.
+		if r.Version == "" {
+			return nil
+		}
+		if p.synced == nil {
+			p.synced = map[string]string{}
+		}
+		p.synced[cid] = r.Version
+		return p.Store.SetVersion(cid, p.LocalTargetID, r.Version)
 	}
 	return p.Store.RecordPresence(ledger.Presence{
 		CID: cid, TargetID: p.LocalTargetID, Path: it.RelPath(),

@@ -36,7 +36,10 @@ import (
 //   - A new item is built under a .part name and renamed in when it is whole, so
 //     an interrupted copy is never mistaken for a held one.
 type copier struct {
-	root *os.Root
+	// doubt is set for an item verify has found damaged on the medium: size and
+	// date say nothing then, so every file is read.
+	doubt bool
+	root  *os.Root
 	// room is how many bytes may still be written, asked for each item because
 	// the answer changes with every one. Negative means it cannot be measured.
 	room func() int64
@@ -199,7 +202,7 @@ func (c *copier) diff(it shelfItem, src, dir string) (todo, unsure []shelfFile, 
 			if !same {
 				todo = append(todo, f)
 			}
-		case fi.ModTime().Sub(f.mod).Abs() > mtimeSlack:
+		case fi.ModTime().Sub(f.mod).Abs() > mtimeSlack || (c.doubt && !it.git):
 			unsure = append(unsure, f)
 		}
 	}
@@ -694,31 +697,28 @@ func minus(all, some []shelfFile) []shelfFile {
 // for it, before a copy is put in place. A shelf copy that has rotted must not
 // be carried onto the media that exist to survive it.
 //
-// A shelf copy that has GROWN is a new version sitting beside an old one, which
-// the ledger may not have hashed yet, and is not evidence of anything wrong.
+// A new version sitting beside an old one, which no scan has seen yet, is not
+// evidence of anything wrong: the recorded files are still there to be found.
 func checkShelf(it shelfItem, sums map[string]string, recorded ledger.Presence) error {
-	if recorded.SHA256 == "" || it.size > recorded.SizeBytes {
+	if recorded.SHA256 == "" {
 		return nil
 	}
 	if len(it.skipped) > 0 {
 		// The recorded checksum covers the file that cannot be read, so nothing
 		// can be said about the ones that can.
 		return fmt.Errorf("the pantry's own copy has %s, which cannot be read, so its checksum cannot be checked "+
-			"and it was not copied. Mend or remove that file, run `scan`, and place again", it.skipped[0])
+			"and it was not copied. Mend or remove that file and place again", it.skipped[0])
 	}
 	named := make([]digest.NamedSum, 0, len(it.files))
 	for _, f := range it.files {
-		named = append(named, digest.NamedSum{Name: f.rel, SHA256: sums[f.rel]})
+		named = append(named, digest.NamedSum{Name: f.rel, SHA256: sums[f.rel], Mod: f.mod})
 	}
-	if digest.OfFiles(named) == recorded.SHA256 {
+	if digest.Holds(named, recorded.SHA256) {
 		return nil
 	}
-	if it.size < recorded.SizeBytes {
-		return errors.New("the pantry's own copy is smaller than the ledger recorded, so it was not copied. " +
-			"If you changed it on purpose, run `scan` and place again")
-	}
 	return errors.New("the pantry's own copy no longer matches its recorded checksum, so it was not copied. " +
-		"`verify --deep` checks every copy; another drive may hold a good one")
+		"If you changed it yourself, `scan -accept` with its name records the change. If you did not, it is damaged, " +
+		"and another drive may hold a good copy: `verify -deep` checks every one")
 }
 
 // unbuild takes back a new item that turned out not to be fit to keep: the files

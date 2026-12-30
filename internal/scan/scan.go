@@ -23,9 +23,11 @@ type Found struct {
 	RelPath   string
 	SizeBytes int64
 	SHA256    string
-	Hashed    bool
-	IsGitDir  bool
-	ModTime   time.Time
+	// Files is the sum of each file of a claimed directory that was hashed.
+	Files    []digest.NamedSum
+	Hashed   bool
+	IsGitDir bool
+	ModTime  time.Time
 }
 
 // Discovery is a Found that no inventory item claims.
@@ -99,8 +101,8 @@ func Walk(root string, claimedBy map[string]string, opts Options) Result {
 			if _, claimed := claimedBy[rel]; claimed && rel != "." {
 				f := Found{Path: path, RelPath: rel, SizeBytes: dirSize(path)}
 				if opts.HashLimitBytes == 0 || f.SizeBytes <= opts.HashLimitBytes {
-					if sum, err := digest.OfDir(path); err == nil {
-						f.SHA256, f.Hashed = sum, true
+					if sums, err := digest.Files(path); err == nil {
+						f.Files, f.SHA256, f.Hashed = sums, digest.OfFiles(sums), true
 					} else {
 						res.Errors = append(res.Errors, err)
 					}

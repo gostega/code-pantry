@@ -183,7 +183,8 @@ nothing and removes nothing, on any drive, whatever its mirror policy.
   reported and skipped.
 - **A damaged copy isn't spread.** If the pantry's own file no longer matches its
   recorded checksum, or `git fsck` finds fault with its mirror, `place` says so
-  and leaves the drive's copy as it was.
+  and leaves the drive's copy as it was. See
+  [When a file has changed](#when-a-file-has-changed).
 - **When it says it has finished, everything is on the drive** and not in the
   computer's memory. Ejecting the drive is still the right way to take it out.
 - A drive in mode `report` or `frozen` is never written to.
@@ -228,6 +229,22 @@ code-pantry scan        # records what is now on each attached drive
 Copy into the drive's root, since a copy counts only at the same path it has
 under the pantry base. `rsync` says it is skipping `code-pantry-latest`: that is
 a link beside the real binary, which is copied, so nothing is missing.
+
+### When a file has changed
+
+`scan` keeps the checksum it first recorded for a file. When the file's contents
+become something else, it says so, marks the copy as not matching, and exits with
+2, every time until the matter is settled:
+
+```sh
+code-pantry scan -accept site-maps      # the change was mine: record it
+```
+
+If you didn't change it, it is damaged. Look for a good copy on another drive
+(`verify -deep` checks every one that is attached) and put that back; the next
+scan sees that it is right again. A new version added beside the old one needs no
+accepting, whether `sync`, `make stage` or you put it there, because `scan` can
+tell that the recorded files are still intact.
 
 Not built yet: removing extras from a hard mirror, topping a drive up, acting
 when a drive is plugged in, the claim audit, `pressure-plan`,
