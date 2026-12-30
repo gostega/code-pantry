@@ -318,7 +318,7 @@ copies than any medium will accept.
 | `mode` — **when** it may write | | `fill` — **how much** |
 |---|---|---|
 | `auto` | on attach, satisfy policy unasked | `policy` — exactly what matches |
-| `prompt` | on attach, show deficit, one keypress | `top-up` — policy, then best-ranked extras until full |
+| `prompt` | on attach, show the deficit and the command that fills it | `top-up` — policy, then best-ranked extras until full |
 | `manual` | only when you run `place` | `mirror` — exactly the match, nothing else |
 | `report` | never writes; prints the rsync commands | |
 | `frozen` | read-only; verify only | |

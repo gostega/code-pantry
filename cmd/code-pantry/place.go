@@ -32,8 +32,23 @@ func cmdPlace(ctx context.Context, p *app.Pantry, dryRun, paths bool, only strin
 		return placeDryRun(ctx, p, only)
 	}
 
+	_, ok, err := placeNow(ctx, p, only)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		// Every item was still attempted. The exit code is for a script, which
+		// would otherwise take a drive with gaps in it for a complete one.
+		os.Exit(2)
+	}
+	return nil
+}
+
+// placeNow fills the attached media and prints how it went. ok is false when
+// something that was wanted did not happen; no room does not count.
+func placeNow(ctx context.Context, p *app.Pantry, only string) (rep app.PlaceReport, ok bool, err error) {
 	bar := newPlaceBar()
-	rep, err := p.Place(ctx, app.PlaceOptions{
+	rep, err = p.Place(ctx, app.PlaceOptions{
 		TargetID: only,
 		Progress: bar.update,
 		Result: func(r app.PlaceResult) {
@@ -43,21 +58,17 @@ func cmdPlace(ctx context.Context, p *app.Pantry, dryRun, paths bool, only strin
 	})
 	bar.clear()
 	if err != nil {
-		return err
+		return rep, false, err
 	}
 	printPlaceSummary(p, rep)
 	if err := p.Flush(); err != nil {
-		return err
+		return rep, false, err
 	}
 	if rep.Interrupted {
-		return fmt.Errorf("stopped before the end. What was finished is recorded, and `place` carries on from there")
+		return rep, false, fmt.Errorf("stopped before the end. What was finished is recorded, and `place` carries on from there")
 	}
-	if rep.Count("failed")+rep.Count("not-removed") > 0 || anyBlind(rep.Mirrors) || anyErr(rep.Untouched) || noCatalogue(rep.Snapshots) {
-		// Every item was still attempted. The exit code is for a script, which
-		// would otherwise take a drive with gaps in it for a complete one.
-		os.Exit(2)
-	}
-	return nil
+	return rep, rep.Count("failed")+rep.Count("not-removed") == 0 && !anyBlind(rep.Mirrors) &&
+		!anyErr(rep.Untouched) && !noCatalogue(rep.Snapshots), nil
 }
 
 func anyErr(notes []app.MediumNote) bool {

@@ -144,6 +144,15 @@ func (p *Pantry) knownMedium(id string) error {
 // One failure never fails the run (AGENTS.md principle 7).
 func (p *Pantry) Place(ctx context.Context, opts PlaceOptions) (PlaceReport, error) {
 	var rep PlaceReport
+	release, err := p.oneAtATime(ctx, func() {
+		if opts.Progress != nil {
+			opts.Progress(PlaceProgress{TargetID: opts.TargetID, Phase: "waiting for another place to finish"})
+		}
+	})
+	if err != nil {
+		return rep, err
+	}
+	defer release()
 	pl, err := p.PlacePlan(opts.TargetID)
 	if err != nil {
 		return rep, err

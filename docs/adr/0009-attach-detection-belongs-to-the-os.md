@@ -81,3 +81,24 @@ silently enrol the machine — the same separation `TASK-21` already draws betwe
   away from the machine.
 - **A desktop-session autostart helper.** Ties the behaviour to being logged in,
   which is precisely the state a recovery scenario cannot assume.
+
+## As built — 2026-12-30
+
+- **The rule starts a unit in the user's own systemd, not a command as root.** udev
+  announces a disk before anything has mounted it, and a command it runs may not
+  wait around for that. The pantry belongs to a person, and their desktop does the
+  mounting. The rule names `code-pantry-attach@<device>.service` through
+  `SYSTEMD_USER_WANTS`; `attach` is given the device and waits up to two minutes
+  for it to be mounted.
+- **So "works when nothing is logged in" needs two things:** lingering for that
+  user, and something other than a desktop to mount the drive.
+- **A marker is not enough; the ledger has to know its cid.** A marker says what a
+  drive takes, not from whom. Somebody else's hard mirror plugged in here would
+  otherwise be emptied and filled with this pantry.
+- **`prompt` does not wait for a key.** `spec.md` §5 said "one keypress", and
+  ADR-0010 says nothing under `attach` waits for input. There is seldom a terminal
+  to press it on. It says what the drive lacks and the command that fills it.
+- **`place` runs one at a time per pantry.** Two drives plugged in together start
+  two processes.
+- The full-screen console is still to come. Until then a desktop notification says
+  when it starts and when it is finished.

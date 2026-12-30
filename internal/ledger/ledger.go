@@ -171,6 +171,9 @@ func Open(path string) (*Store, error) {
 	// transaction for a while. WAL keeps a concurrent read (a `status` in
 	// another terminal) from blocking.
 	for _, pragma := range []string{
+		// First, so that it covers the rest: two drives plugged in together
+		// open the ledger together, and one waits for the other.
+		"PRAGMA busy_timeout=10000",
 		"PRAGMA journal_mode=WAL",
 		"PRAGMA synchronous=NORMAL",
 		"PRAGMA foreign_keys=ON",

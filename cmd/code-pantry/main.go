@@ -61,6 +61,10 @@ Commands:
                mirror, remove everything else. -id <medium> does one medium;
                -dry-run shows what would be copied and removed, and why;
                -paths -id <medium> prints just the paths, for rsync --files-from
+  attach       what to do when a drive is plugged in, which 'make install-attach'
+               arranges: a drive in mode auto is filled, one in mode prompt
+               says what it lacks, and the rest are left alone. Takes a folder or a
+               device. A drive with no marker is passed over
   verify       re-read what is on the shelf and check it against the ledger
   replicate    write the ledger snapshot onto attached media (the catalogue,
                not the items)
@@ -90,6 +94,7 @@ Flags:
   -paths       with place -id: print only that medium's planned paths
   -dry-run     with place: print the plan and change no medium
   -accept      with scan: this item's changed bytes are the right ones
+  -notify      with attach: say on the desktop how it is going
   -deep        with verify: check everything, ignoring tiers and the hash limit
 
 A medium with no .code-pantry-target marker is never written to. That is the
@@ -136,6 +141,7 @@ func run() error {
 		dryRun    = flag.Bool("dry-run", false, "with place: print the plan and change no medium")
 		paths     = flag.Bool("paths", false, "with place and -id: print only the planned paths for that medium")
 		accept    = flag.String("accept", "", "with scan: record this item's changed bytes as the right ones")
+		notify    = flag.Bool("notify", false, "with attach: say on the desktop how it is going")
 		deep      = flag.Bool("deep", false, "verify everything, ignoring the tier schedule and hash limit")
 	)
 	// A mistyped flag gets one line, not the whole usage text with the reason
@@ -202,6 +208,19 @@ func run() error {
 		"target": true, "place": true, "replicate": true, "verify": true, "forget": true, "": true,
 	}[cmd]
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var attached target.Marker
+	if cmd == "attach" {
+		// Before the pantry is opened: a drive that is none of our business gets
+		// one line in the log, whatever state the pantry is in.
+		var mine bool
+		if attached, mine, err = findAttached(ctx, arg(1)); err != nil || !mine {
+			return err
+		}
+	}
+
 	p, err := app.Open(app.Options{
 		ConfigPath:    configPath,
 		InventoryPath: *inventory,
@@ -211,13 +230,13 @@ func run() error {
 		CreateDirs:    writes,
 	})
 	if err != nil {
+		if cmd == "attach" && *notify {
+			tellDesktop(0, true, mediumName(attached)+" was not filled", err.Error())
+		}
 		return err
 	}
 	defer p.Close()
 	reportRootNotes(p)
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	switch cmd {
 	case "":
@@ -265,6 +284,8 @@ func run() error {
 		return cmdDevices(p)
 	case "place":
 		return cmdPlace(ctx, p, *dryRun, *paths, *targetID)
+	case "attach":
+		return cmdAttach(ctx, p, attached, *notify)
 	case "replicate":
 		return cmdReplicate(p)
 	case "forget":
