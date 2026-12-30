@@ -189,6 +189,9 @@ func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (out SweepRe
 			continue
 		}
 		size, err := sizeOf(full)
+		if err == nil && digest.IsHollow(full) {
+			err = fs.ErrNotExist
+		}
 		switch {
 		case err == nil:
 			pr := ledger.Presence{
@@ -330,11 +333,11 @@ func (p *Pantry) forgetVanishedLocal(foundCIDs map[string]bool) (int, error) {
 		if !ok {
 			continue
 		}
-		if _, err := os.Stat(full); err == nil {
+		if _, err := os.Stat(full); err == nil && !digest.IsHollow(full) {
 			// Still there, just not claimed by this scan — a discovery, or an
 			// item whose classification moved. Not our business to forget.
 			continue
-		} else if !errors.Is(err, fs.ErrNotExist) {
+		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			continue // unreadable is not absent
 		}
 		if err := p.Store.ForgetPresence(pr.CID, p.LocalTargetID); err != nil {

@@ -99,6 +99,9 @@ func Walk(root string, claimedBy map[string]string, opts Options) Result {
 			// file every asset as a separate unreviewed discovery and leave the
 			// item itself looking absent.
 			if _, claimed := claimedBy[rel]; claimed && rel != "." {
+				if digest.IsHollow(path) {
+					return filepath.SkipDir
+				}
 				f := Found{Path: path, RelPath: rel, SizeBytes: dirSize(path)}
 				if opts.HashLimitBytes == 0 || f.SizeBytes <= opts.HashLimitBytes {
 					if sums, err := digest.Files(path); err == nil {
