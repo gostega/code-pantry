@@ -154,6 +154,25 @@ const PartialSuffix = ".part"
 // IsPartial reports whether a path is a download in flight.
 func IsPartial(path string) bool { return strings.HasSuffix(path, PartialSuffix) }
 
+// IsHollow reports whether path is a folder with no finished file in it. That is
+// what a download that failed leaves behind, and it is not a copy of anything.
+// A folder that cannot be read all the way through is not called hollow.
+func IsHollow(path string) bool {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	return filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || p != path && IsPartial(p) {
+			return nil
+		}
+		return fs.ErrExist
+	}) == nil
+}
+
 // Normalise accepts a checksum as a curator would write it — "sha256:<hex>" or
 // bare hex — and returns the bare lowercase hex.
 //
