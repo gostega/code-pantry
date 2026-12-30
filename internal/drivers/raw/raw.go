@@ -400,6 +400,13 @@ func isPage(contentType string, head []byte, start bool) bool {
 		return false
 	}
 	opening := bytes.ToLower(bytes.TrimSpace(bytes.TrimPrefix(head, []byte("\xef\xbb\xbf"))))
+	// A declaration and comments may come first.
+	for _, skip := range [][2]string{{"<?xml", "?>"}, {"<!--", "-->"}, {"<!--", "-->"}, {"<!--", "-->"}} {
+		if bytes.HasPrefix(opening, []byte(skip[0])) {
+			_, opening, _ = bytes.Cut(opening, []byte(skip[1]))
+			opening = bytes.TrimSpace(opening)
+		}
+	}
 	return bytes.HasPrefix(opening, []byte("<!doctype html")) || bytes.HasPrefix(opening, []byte("<html"))
 }
 
