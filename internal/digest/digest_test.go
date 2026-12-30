@@ -122,3 +122,38 @@ func TestHoldsFindsTheRecordedFilesAmongNewerOnes(t *testing.T) {
 		t.Error("nothing at all proves nothing")
 	}
 }
+
+func TestAFolderWithNoFinishedFileIsHollow(t *testing.T) {
+	dir := t.TempDir()
+	put := func(rel string) string {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	put("parts/deep/a.iso.part")
+	put("held/deep/a.iso")
+	os.MkdirAll(filepath.Join(dir, "empty/deep"), 0o755)
+	os.Symlink(filepath.Join(dir, "held"), filepath.Join(dir, "link"))
+	os.Symlink(filepath.Join(dir, "empty"), filepath.Join(dir, "link to empty"))
+	for name, want := range map[string]bool{
+		"parts": true, "empty": true, "link to empty": true, "held": false, "link": false,
+		"held/deep/a.iso": false, "parts/deep/a.iso.part": false, "nothing": false,
+	} {
+		if got := IsHollow(filepath.Join(dir, name)); got != want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if os.Getuid() != 0 {
+		shut := filepath.Join(dir, "shut")
+		os.Mkdir(shut, 0)
+		defer os.Chmod(shut, 0o755)
+		if IsHollow(shut) {
+			t.Error("a folder that cannot be read is not known to be empty")
+		}
+	}
+}
