@@ -34,6 +34,8 @@ func TestAWebPageIsNotKeptAsTheFile(t *testing.T) {
 	serve("/binary.iso", "text/html", []byte("\x00\x01CD001"))
 	serve("/a.zip", "application/octet-stream", append([]byte("\xef\xbb\xbf\n "), page...))
 	serve("/b.zip", "", []byte("<HTML lang=en>"))
+	serve("/f.zip", "application/octet-stream", []byte("<?xml version='1.0'?>\n<!-- saved -->\n<!DOCTYPE html>"))
+	serve("/g.svg", "image/svg+xml", []byte("<?xml version='1.0'?><!-- a <html> --><svg/>"))
 	serve("/c.md", "text/plain; charset=utf-8", []byte("<h1 align=center>Tool</h1>"))
 	serve("/d.md", "application/octet-stream", []byte("<h1 align=center>Tool</h1>"))
 	serve("/e.tmpl", "text/plain", page)
@@ -58,6 +60,8 @@ func TestAWebPageIsNotKeptAsTheFile(t *testing.T) {
 		"mislabelled, and plainly no page": {path: "/binary.iso", kept: "binary.iso"},
 		"a page labelled as a file":        {path: "/a.zip", says: "is a web page"},
 		"a page with no label":             {path: "/b.zip", says: "is a web page"},
+		"a page after a declaration":       {path: "/f.zip", says: "is a web page"},
+		"another kind of xml":              {path: "/g.svg", kept: "g.svg"},
 		"a readme that opens with a tag":   {path: "/c.md", kept: "c.md"},
 		"the same, with a vague label":     {path: "/d.md", kept: "d.md"},
 		"a page's source, labelled text":   {path: "/e.tmpl", kept: "e.tmpl"},

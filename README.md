@@ -62,7 +62,9 @@ which settings file is in play. Without either, the base is
 **A download's `url:` is the address of the file itself**, not of the page it is on.
 If a web page comes back, `sync` fails that item and keeps nothing of it. A file
 that is meant to be a page is fine, by its `.html` name. If a server wrongly calls
-a file a page, give the item its `checksum:` and that decides.
+a file a page, give the item its `checksum:` and that decides. It has to be a SHA-256.
+A SHA3-256 looks the same and never matches. Other items carry on after a failure,
+and `sync` still exits with 0.
 
 `./inventory.yaml` is the default; `-inventory <path>` points anywhere else.
 The header of the repository's `inventory.yaml` documents every field.
