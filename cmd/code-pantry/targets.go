@@ -26,6 +26,7 @@ func cmdTargets(p *app.Pantry) error {
 			Root:     v.Root,
 			Policy:   v.Policy(),
 			Online:   v.Online,
+			Always:   v.AlwaysConnected,
 			LastSeen: "never",
 		}
 		if !v.LastSeen.IsZero() {
@@ -129,6 +130,11 @@ func cmdTargetAdd(p *app.Pantry, root string, opts app.AddTargetOptions, assumeY
 	fmt.Printf("%s is now target %q\n", root, m.ID)
 	fmt.Printf("  wrote %s\n", target.MarkerPath(root))
 	fmt.Printf("  cid %s — this medium keeps that identity wherever it is mounted\n", m.CID)
+	if opts.AlwaysConnected {
+		if err := setAlwaysConnected(p, m.ID, true); err != nil {
+			return err
+		}
+	}
 	if m.Armed() {
 		fmt.Println()
 		fmt.Println("  ARMED. Whenever it is filled, it deletes anything policy does not call")
@@ -219,7 +225,7 @@ func cmdReplicate(p *app.Pantry) error {
 	if !reportReplication(p) {
 		return nil
 	}
-	return p.Flush()
+	return flushAndReport(p, "", true)
 }
 
 // reportReplication writes the snapshot onto attached replicas and says what it
@@ -277,6 +283,9 @@ func targetChangeFromFlags() app.TargetChange {
 			c.CapacityHint = &v
 		case "reserve":
 			c.Reserve = &v
+		case "always-connected":
+			on := v == "true"
+			c.AlwaysConnected = &on
 		}
 	})
 	return c
@@ -292,14 +301,42 @@ func cmdTargetSet(p *app.Pantry, root string, c app.TargetChange, assumeYes bool
 		return errors.New("target set needs a path: code-pantry target set /media/you/DRIVE -where 'group == crews'")
 	}
 	before, err := target.Read(root)
+	if err != nil {
+		// By its id, which is all there is when the drive is away.
+		known, found, lookErr := p.Store.TargetByID(root)
+		switch {
+		case lookErr != nil:
+			return lookErr
+		case found && c.AlwaysConnected != nil && c.MarkerUntouched():
+			return setAlwaysConnected(p, known.ID, *c.AlwaysConnected)
+		case found:
+			root = known.Root
+			if before, err = target.Read(root); err == nil && before.CID != known.CID {
+				err = target.ErrNoMarker
+			}
+			if errors.Is(err, target.ErrNoMarker) {
+				return fmt.Errorf("%s is not attached, and what it takes is written on the drive itself. "+
+					"Only -always-connected can be changed while it is away", known.ID)
+			}
+		}
+	}
 	if errors.Is(err, target.ErrNoMarker) {
 		return fmt.Errorf("%s is not a target yet — use: code-pantry target add %s", root, root)
 	}
 	if err != nil {
 		return err
 	}
+	if c.AlwaysConnected != nil && c.MarkerUntouched() {
+		if err := p.RegisterTarget(before); err != nil {
+			return err
+		}
+		return setAlwaysConnected(p, before.ID, *c.AlwaysConnected)
+	}
 	after := c.Apply(before)
 	changes := markerDiff(before, after)
+	if len(changes) == 0 && c.AlwaysConnected != nil {
+		return setAlwaysConnected(p, before.ID, *c.AlwaysConnected)
+	}
 	if len(changes) == 0 {
 		fmt.Printf("%s (target %q): nothing to change.\n", root, before.ID)
 		return nil
@@ -337,6 +374,11 @@ func cmdTargetSet(p *app.Pantry, root string, c app.TargetChange, assumeYes bool
 		fmt.Println("  " + l)
 	}
 	fmt.Printf("  wrote %s\n", target.MarkerPath(root))
+	if c.AlwaysConnected != nil {
+		if err := setAlwaysConnected(p, now.ID, *c.AlwaysConnected); err != nil {
+			return err
+		}
+	}
 	if now.Armed() && !before.Armed() {
 		fmt.Println()
 		fmt.Println("  ARMED. Whenever it is filled, it deletes anything policy does not call")

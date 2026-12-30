@@ -319,7 +319,8 @@ func TestALedgerFromBeforeVersionsOpensAndGainsThem(t *testing.T) {
 	}
 	s.UpsertTarget("T", "stick", "", "/x", true)
 	s.RecordPresence(Presence{CID: "C", TargetID: "stick", Path: "assets/x", SizeBytes: 5, SHA256: "abc"})
-	for _, q := range []string{"ALTER TABLE presence DROP COLUMN version", "ALTER TABLE targets DROP COLUMN filled_at"} {
+	for _, q := range []string{"ALTER TABLE presence DROP COLUMN version", "ALTER TABLE targets DROP COLUMN filled_at",
+		"ALTER TABLE targets DROP COLUMN always_connected"} {
 		if _, err := s.db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -341,5 +342,15 @@ func TestALedgerFromBeforeVersionsOpensAndGainsThem(t *testing.T) {
 	}
 	if tg, _, _ := s.TargetByID("stick"); tg.FilledAt.IsZero() {
 		t.Error("the new column does not hold a date")
+	}
+	if tg, _, _ := s.TargetByID("stick"); tg.AlwaysConnected {
+		t.Error("an old drive is not suddenly one that must stay connected")
+	}
+	if err := s.SetAlwaysConnected("stick", true); err != nil {
+		t.Fatal(err)
+	}
+	s.UpsertTarget("T", "stick", "", "/y", false)
+	if all, err := s.Targets(); err != nil || len(all) != 1 || !all[0].AlwaysConnected {
+		t.Errorf("%+v, %v", all, err)
 	}
 }

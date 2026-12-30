@@ -55,6 +55,7 @@ func cmdAttach(ctx context.Context, p *app.Pantry, m target.Marker, notify bool)
 		return err
 	}
 	fmt.Printf("%s is at %s, mode %s\n", name, m.Root, m.Mode)
+	checkConnectedSoon(p, m.ID)
 
 	switch m.Mode {
 	case target.ModeAuto:

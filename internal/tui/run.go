@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -118,15 +119,21 @@ func Summary(w io.Writer, p *app.Pantry, version string) error {
 		return err
 	}
 	online := 0
+	var away []string
 	for _, t := range targets {
 		if t.Online {
 			online++
+		} else if t.AlwaysConnected {
+			away = append(away, t.ID)
 		}
 	}
 
 	fmt.Fprintf(w, "code-pantry %s\n\n", version)
 	fmt.Fprintf(w, "  %d items, %s tracked\n", sum.TotalItems, bytesOf(sum.TotalBytes))
 	fmt.Fprintf(w, "  %d medium/media, %d attached\n", len(targets), online)
+	if len(away) > 0 {
+		fmt.Fprintf(w, "  ✗ NOT CONNECTED, and should always be: %s\n", strings.Join(away, ", "))
+	}
 	fmt.Fprintf(w, "  %d unreviewed (%s), %d snoozed, %d ignored\n",
 		counts.Pending, bytesOf(counts.PendingBytes), counts.Snoozed, counts.Ignored)
 	if sum.UnknownRecoverability.Count > 0 {

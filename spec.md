@@ -388,6 +388,11 @@ An offline target's items are `PRESENT-ELSEWHERE`, with a last-seen date and the
 medium's label — never `MISSING`. Only a medium that is **online and lacking the
 file** produces a real deficit.
 
+A medium can be set to be **always connected**. Then its own absence is an error,
+reported by every run that looks at the media and by an alert on screen. That is
+about the medium: its items are still `PRESENT-ELSEWHERE`, and it still has no
+deficits (`docs/adr/0012`).
+
 ---
 
 ## 6. Discovery: unknown commitments of disk space

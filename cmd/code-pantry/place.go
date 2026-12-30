@@ -29,11 +29,18 @@ func cmdPlace(ctx context.Context, p *app.Pantry, dryRun, paths bool, only strin
 		return placePaths(p, pl, only)
 	}
 	if dryRun {
-		return placeDryRun(ctx, p, only)
+		if err := placeDryRun(ctx, p, only); err != nil {
+			return err
+		}
+		_, err := reportDisconnected(p, only)
+		return err
 	}
 
 	_, ok, err := placeNow(ctx, p, only)
 	if err != nil {
+		return err
+	}
+	if err := flushAndReport(p, only, ok); err != nil {
 		return err
 	}
 	if !ok {
