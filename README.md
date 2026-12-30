@@ -316,5 +316,20 @@ scan sees that it is right again. A new version added beside the old one needs n
 accepting, whether `sync`, `make stage` or you put it there, because `scan` can
 tell that the recorded files are still intact.
 
+### Checking that copies are still good
+
+```sh
+code-pantry verify          # what is due, most precious first
+code-pantry verify -deep    # everything that is attached
+```
+
+`verify` reads each copy in full, in the pantry and on attached drives, and exits
+with 2 if one isn't what the ledger recorded. It repairs nothing. `place` puts a
+good copy back on a drive.
+
+- **Git mirrors** have no checksum, so `git fsck` checks them. On a drive it is
+  done without using that mirror's own git settings, which can name programs to
+  run. It needs `git` on this machine.
+
 Not built yet: topping a drive up, the claim audit, `pressure-plan`,
 and the served web UI.

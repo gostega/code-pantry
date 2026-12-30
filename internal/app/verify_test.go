@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,7 +68,7 @@ func cidFor(t *testing.T, p *Pantry, name string) string {
 func TestVerifyRehashesAndAgrees(t *testing.T) {
 	p, _, _ := verifyPantry(t)
 
-	rep, err := p.Verify(VerifyOptions{})
+	rep, err := p.Verify(context.Background(), VerifyOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +105,7 @@ func TestAMismatchIsReportedAndNeverRepaired(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rep, err := p.Verify(VerifyOptions{})
+	rep, err := p.Verify(context.Background(), VerifyOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,10 +186,10 @@ func TestDeepIgnoresTheScheduleAndTheHashLimit(t *testing.T) {
 	p, _, _ := verifyPantry(t)
 
 	// Verify once so everything is freshly checked and nothing is due.
-	if _, err := p.Verify(VerifyOptions{}); err != nil {
+	if _, err := p.Verify(context.Background(), VerifyOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := p.Verify(VerifyOptions{})
+	rep, err := p.Verify(context.Background(), VerifyOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +198,7 @@ func TestDeepIgnoresTheScheduleAndTheHashLimit(t *testing.T) {
 	}
 
 	// Deep checks it anyway.
-	if rep, err = p.Verify(VerifyOptions{Deep: true}); err != nil {
+	if rep, err = p.Verify(context.Background(), VerifyOptions{Deep: true}); err != nil {
 		t.Fatal(err)
 	}
 	if rep.Checked == 0 {
@@ -207,7 +208,7 @@ func TestDeepIgnoresTheScheduleAndTheHashLimit(t *testing.T) {
 	// And regardless of the hash limit: set it below the file size and a
 	// normal pass skips, deep does not.
 	p.Settings.Scan.HashLimitBytes = 1
-	if rep, err = p.Verify(VerifyOptions{}); err != nil {
+	if rep, err = p.Verify(context.Background(), VerifyOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if rep.Checked != 0 {
@@ -222,7 +223,7 @@ func TestDeepIgnoresTheScheduleAndTheHashLimit(t *testing.T) {
 	if !told {
 		t.Errorf("the skip reason should point at --deep: %+v", rep.SkipReason)
 	}
-	if rep, err = p.Verify(VerifyOptions{Deep: true}); err != nil {
+	if rep, err = p.Verify(context.Background(), VerifyOptions{Deep: true}); err != nil {
 		t.Fatal(err)
 	}
 	if rep.Checked == 0 {
@@ -242,7 +243,7 @@ func TestGoneIsMissingAndEmptiedIsMismatch(t *testing.T) {
 	if err := os.Remove(blob); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := p.Verify(VerifyOptions{Deep: true})
+	rep, err := p.Verify(context.Background(), VerifyOptions{Deep: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +255,7 @@ func TestGoneIsMissingAndEmptiedIsMismatch(t *testing.T) {
 	if err := os.RemoveAll(filepath.Dir(blob)); err != nil {
 		t.Fatal(err)
 	}
-	if rep, err = p.Verify(VerifyOptions{Deep: true}); err != nil {
+	if rep, err = p.Verify(context.Background(), VerifyOptions{Deep: true}); err != nil {
 		t.Fatal(err)
 	}
 	if len(rep.Bad) != 1 || rep.Bad[0].Result != ledger.VerifyMissing {
@@ -283,7 +284,7 @@ func TestAnOfflineMediumIsSkippedNotFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rep, err := p.Verify(VerifyOptions{Deep: true})
+	rep, err := p.Verify(context.Background(), VerifyOptions{Deep: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +353,7 @@ func TestTheWorstThingsAreCheckedFirst(t *testing.T) {
 	}
 
 	var order []string
-	if _, err := p.Verify(VerifyOptions{Deep: true, Progress: func(_, _ int, name string, _ int64) {
+	if _, err := p.Verify(context.Background(), VerifyOptions{Deep: true, Progress: func(_, _ int, name string, _ int64) {
 		order = append(order, name)
 	}}); err != nil {
 		t.Fatal(err)
@@ -371,7 +372,7 @@ func TestProgressIsReportedForEveryCopy(t *testing.T) {
 	p, _, _ := verifyPantry(t)
 	var calls int
 	var sawTotal int
-	rep, err := p.Verify(VerifyOptions{Deep: true, Progress: func(done, total int, _ string, _ int64) {
+	rep, err := p.Verify(context.Background(), VerifyOptions{Deep: true, Progress: func(done, total int, _ string, _ int64) {
 		calls++
 		sawTotal = total
 		if done > total {

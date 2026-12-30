@@ -95,19 +95,29 @@ var ErrNoGit = errors.New("git is not installed")
 
 // Check reads a whole mirror and reports whether it is sound: every pack and
 // object says what its name says, and everything the refs lead to is there. It
-// is for the pantry's own mirrors, and never run on somebody's stick, whose
-// config could name a program for git to start.
+// is for the pantry's own mirrors. CheckApart is the one for a drive, whose config
+// could name a program for git to start.
 //
 // Complaints about how an old commit was written are not damage. Plenty of real
 // projects have them, and git counts them as errors all the same.
 func Check(ctx context.Context, dir string) error {
-	if _, err := exec.LookPath("git"); err != nil {
+	if !Installed() {
 		return ErrNoGit
 	}
-	out, err := run(ctx, dir, "git", "--git-dir=.", "fsck", "--full", "--no-dangling", "--no-progress")
+	return fsck(ctx, dir)
+}
+
+// ErrUnfinished is a check that was stopped before it had an answer.
+var ErrUnfinished = errors.New("git was stopped before it had finished")
+
+func fsck(ctx context.Context, dir string, env ...string) error {
+	out, err := runWith(ctx, dir, env, "git", "--git-dir=.", "fsck", "--full", "--no-dangling", "--no-progress")
 	var exit *exec.ExitError
 	if err == nil || !errors.As(err, &exit) {
 		return err
+	}
+	if !exit.Exited() {
+		return ErrUnfinished // by Ctrl-C, or for want of memory. Not a verdict
 	}
 	style := false
 	for _, line := range strings.Split(out, "\n") {
@@ -153,6 +163,10 @@ func headRefs(ctx context.Context, dir string) string {
 }
 
 func run(ctx context.Context, dir string, name string, args ...string) (string, error) {
+	return runWith(ctx, dir, nil, name, args...)
+}
+
+func runWith(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	if dir != "" {
 		cmd.Dir = dir
@@ -165,6 +179,7 @@ func run(ctx context.Context, dir string, name string, args ...string) (string, 
 		"GIT_ASKPASS=",
 		"GCM_INTERACTIVE=never",
 	)
+	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }

@@ -137,7 +137,7 @@ func TestAHardMirrorEndsUpExact(t *testing.T) {
 	if len(on) != 1 || on[0].SHA256 == "" {
 		t.Errorf("the ledger should have the one item left, with its checksum: %+v", on)
 	}
-	if v, _ := p.Verify(VerifyOptions{Deep: true}); len(v.Bad) != 0 {
+	if v, _ := p.Verify(context.Background(), VerifyOptions{Deep: true}); len(v.Bad) != 0 {
 		t.Errorf("verify after the removal: %+v", v.Bad)
 	}
 	if rep := place(t, p); len(removedBy(rep)) != 0 || rep.Count("held") != 1 {

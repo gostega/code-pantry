@@ -426,3 +426,96 @@ func TestAMirrorMovesAnItemRatherThanRemovingIt(t *testing.T) {
 	}
 	read(t, filepath.Join(dir, "assets", "crews", "cheap-tarball", "blob"))
 }
+
+// Damage that leaves the size and the date as they were. Nothing but reading the
+// whole mirror finds it.
+func TestVerifyFindsADamagedMirrorAndPlaceMendsIt(t *testing.T) {
+	m := newMirrorPantry(t)
+	m.git(m.shelf, "repack", "-adq")
+	scanned(t, m.Pantry)
+	place(t, m.Pantry)
+	verify := func() VerifyReport {
+		t.Helper()
+		rep, err := m.Verify(context.Background(), VerifyOptions{Deep: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	if rep := verify(); rep.OK != 2 || len(rep.Bad) != 0 || rep.Skipped != 0 {
+		t.Fatalf("one in the pantry and one on the stick, both sound: %+v", rep)
+	}
+	if rep, _ := m.Verify(context.Background(), VerifyOptions{}); rep.Checked != 0 {
+		t.Errorf("neither is due again so soon: %+v", rep)
+	}
+
+	config := read(t, filepath.Join(m.on, "config"))
+	m.git(m.on, "config", "fsck.skipList", "/nonexistent")
+	if rep := verify(); rep.OK != 2 {
+		t.Errorf("a drive's own git settings are not to be used: %+v", rep.Bad)
+	}
+	write(t, filepath.Join(m.on, "config"), config)
+
+	rot := func(mirror string) {
+		packs, _ := filepath.Glob(filepath.Join(mirror, "objects", "pack", "*.pack"))
+		fi, err := os.Stat(packs[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := []byte(read(t, packs[0]))
+		b[len(b)/2] ^= 0xff
+		os.Chmod(packs[0], 0o644)
+		write(t, packs[0], string(b))
+		os.Chtimes(packs[0], fi.ModTime(), fi.ModTime())
+	}
+	rot(m.on)
+	if r := resultFor(t, place(t, m.Pantry), "tool"); r.Action != "held" {
+		t.Fatalf("place alone cannot see it: %+v", r)
+	}
+	rep := verify()
+	if len(rep.Bad) != 1 || rep.Bad[0].TargetID != "stick" || rep.Bad[0].Err == nil || rep.OK != 1 || len(rep.Errors) != 0 {
+		t.Fatalf("%+v", rep)
+	}
+	if r := resultFor(t, place(t, m.Pantry), "tool"); r.Action != "updated" {
+		t.Errorf("place should mend it: %+v", r)
+	}
+	if rep := verify(); rep.OK != 2 {
+		t.Errorf("mended: %+v", rep)
+	}
+
+	// The pantry's own, which place then does not spread.
+	rot(m.shelf)
+	if rep := verify(); len(rep.Bad) != 1 || rep.Bad[0].TargetID != m.LocalTargetID {
+		t.Errorf("%+v", rep)
+	}
+	if r := resultFor(t, place(t, m.Pantry), "tool"); r.Action != "held" {
+		t.Errorf("%+v", r)
+	}
+	m.git(m.on, "fsck", "--full")
+}
+
+// A pass that is stopped says nothing about what it had not finished.
+func TestAStoppedVerifyIsNotAVerdict(t *testing.T) {
+	m := newMirrorPantry(t)
+	scanned(t, m.Pantry)
+	place(t, m.Pantry)
+	ctx, stop := context.WithCancel(context.Background())
+	rep, err := m.Verify(ctx, VerifyOptions{Deep: true, Progress: func(done, _ int, _ string, _ int64) {
+		if done == 2 {
+			stop()
+		}
+	}})
+	if err != nil || !rep.Interrupted || rep.Checked != 1 || len(rep.Bad) != 0 {
+		t.Errorf("%+v, %v", rep, err)
+	}
+}
+
+func TestAMachineWithoutGitDoesNotJudgeAMirror(t *testing.T) {
+	m := newMirrorPantry(t)
+	scanned(t, m.Pantry)
+	t.Setenv("PATH", t.TempDir())
+	rep, err := m.Verify(context.Background(), VerifyOptions{Deep: true})
+	if err != nil || rep.Checked != 0 || rep.Skipped != 1 || len(rep.Bad) != 0 {
+		t.Errorf("%+v, %v", rep, err)
+	}
+}

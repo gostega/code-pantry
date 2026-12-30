@@ -202,7 +202,7 @@ func (c *copier) diff(it shelfItem, src, dir string) (todo, unsure []shelfFile, 
 			if !same {
 				todo = append(todo, f)
 			}
-		case fi.ModTime().Sub(f.mod).Abs() > mtimeSlack || (c.doubt && !it.git):
+		case fi.ModTime().Sub(f.mod).Abs() > mtimeSlack || c.doubt:
 			unsure = append(unsure, f)
 		}
 	}

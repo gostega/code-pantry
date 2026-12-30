@@ -88,7 +88,7 @@ func TestPlaceCopiesRecordsAndThenSettles(t *testing.T) {
 	if rep := place(t, p); rep.Count("held") != 3 {
 		t.Errorf("a second run should find everything there: %+v", rep.Results)
 	}
-	if v, err := p.Verify(VerifyOptions{Deep: true}); err != nil || len(v.Bad) > 0 {
+	if v, err := p.Verify(context.Background(), VerifyOptions{Deep: true}); err != nil || len(v.Bad) > 0 {
 		t.Errorf("verify disagrees with place: %+v %v", v.Bad, err)
 	}
 }
@@ -263,7 +263,7 @@ func TestANewVersionLandsBesideTheOldOne(t *testing.T) {
 	if _, err := p.Scan(); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := p.Verify(VerifyOptions{Deep: true}); len(v.Bad) > 0 {
+	if v, _ := p.Verify(context.Background(), VerifyOptions{Deep: true}); len(v.Bad) > 0 {
 		t.Errorf("verify reports damage that is not there: %+v", v.Bad)
 	}
 }
@@ -359,7 +359,7 @@ func TestAGitMirrorStaysCurrentOnTheMedium(t *testing.T) {
 	if r := resultFor(t, place(t, p), "tool"); r.Action != "held" {
 		t.Errorf("nothing changed, yet: %+v", r)
 	}
-	if v, _ := p.Verify(VerifyOptions{Deep: true}); len(v.Bad) > 0 {
+	if v, _ := p.Verify(context.Background(), VerifyOptions{Deep: true}); len(v.Bad) > 0 {
 		t.Errorf("verify reports damage that is not there: %+v", v.Bad)
 	}
 }
