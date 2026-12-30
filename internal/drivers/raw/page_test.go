@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A page where a file was expected is refused, and nothing of it is kept.
@@ -16,7 +17,10 @@ func TestAWebPageIsNotKeptAsTheFile(t *testing.T) {
 	mux := http.NewServeMux()
 	serve := func(at, kind string, body []byte) {
 		mux.HandleFunc(at, func(w http.ResponseWriter, r *http.Request) {
-			w.Header()["Content-Type"] = []string{kind}
+			w.Header()["Content-Type"] = nil // or Go works it out from the body
+			if kind != "" {
+				w.Header().Set("Content-Type", kind)
+			}
 			w.Write(body)
 		})
 	}
@@ -27,6 +31,12 @@ func TestAWebPageIsNotKeptAsTheFile(t *testing.T) {
 	serve("/manual.html", "text/html", page)
 	serve("/notes.txt", "text/plain", []byte("notes"))
 	serve("/disk.iso", "text/html", []byte("really an iso"))
+	serve("/binary.iso", "text/html", []byte("\x00\x01CD001"))
+	serve("/a.zip", "application/octet-stream", append([]byte("\xef\xbb\xbf\n "), page...))
+	serve("/b.zip", "", []byte("<HTML lang=en>"))
+	serve("/c.md", "text/plain; charset=utf-8", []byte("<h1 align=center>Tool</h1>"))
+	serve("/d.md", "application/octet-stream", []byte("<h1 align=center>Tool</h1>"))
+	serve("/e.tmpl", "text/plain", page)
 	mux.HandleFunc("/tool.iso", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?token=1", http.StatusFound)
 	})
@@ -41,10 +51,16 @@ func TestAWebPageIsNotKeptAsTheFile(t *testing.T) {
 		"a video page":                     {path: "/watch?v=abc", says: "/watch?v=abc is a web page, not a file"},
 		"a header that will not parse":     {path: "/odd", says: "is a web page"},
 		"xhtml":                            {path: "/x", says: "is a web page"},
-		"a login in the way":               {path: "/tool.iso", says: "it led to " + srv.URL + "/login"},
+		"a login in the way":               {path: "/tool.iso", says: "it led to " + srv.URL + "/login)"},
 		"a page that is wanted":            {path: "/manual.html", kept: "manual.html"},
 		"not a page":                       {path: "/notes.txt", kept: "notes.txt"},
 		"mislabelled, with its checksum":   {path: "/disk.iso", checksum: sum([]byte("really an iso")), kept: "disk.iso"},
+		"mislabelled, and plainly no page": {path: "/binary.iso", kept: "binary.iso"},
+		"a page labelled as a file":        {path: "/a.zip", says: "is a web page"},
+		"a page with no label":             {path: "/b.zip", says: "is a web page"},
+		"a readme that opens with a tag":   {path: "/c.md", kept: "c.md"},
+		"the same, with a vague label":     {path: "/d.md", kept: "d.md"},
+		"a page's source, labelled text":   {path: "/e.tmpl", kept: "e.tmpl"},
 		"a page, with a checksum it fails": {path: "/watch", checksum: sum([]byte("the file")), says: "checksum mismatch"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -94,5 +110,21 @@ func TestAPageDoesNotDisturbAnEarlierDownload(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(dest, name)); err != nil || string(b) != want {
 			t.Errorf("%s: %q, %v", name, b, err)
 		}
+	}
+}
+
+// The rest of a file can begin with anything at all.
+func TestResumingInFrontOfATagIsNotAPage(t *testing.T) {
+	whole := "PK<html> inside an archive"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(whole))
+	}))
+	defer srv.Close()
+	dest := t.TempDir()
+	os.WriteFile(filepath.Join(dest, "a.zip.part"), []byte("PK"), 0o644)
+	res := Driver{}.Sync(context.Background(), Request{Name: "a", URL: srv.URL + "/a.zip"}, dest)
+	if b, _ := os.ReadFile(filepath.Join(dest, "a.zip")); res.Err != nil || string(b) != whole {
+		t.Errorf("%+v, %q", res, b)
 	}
 }

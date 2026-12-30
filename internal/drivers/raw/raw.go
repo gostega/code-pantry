@@ -13,6 +13,8 @@
 package raw
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -332,8 +334,13 @@ func (d Driver) download(ctx context.Context, a asset, part string, pageOK bool)
 		return fmt.Errorf("%s: %s", a.URL, resp.Status)
 	}
 
-	if !pageOK && isPage(resp.Header.Get("Content-Type")) {
-		return pageError(a.URL, resp.Request.URL)
+	body := bufio.NewReaderSize(resp.Body, 512)
+	if !pageOK {
+		// An error here comes back from the copy below, which says it better.
+		head, _ := body.Peek(512)
+		if isPage(resp.Header.Get("Content-Type"), head, !append_) {
+			return pageError(a.URL, resp.Request.URL)
+		}
 	}
 
 	flags := os.O_CREATE | os.O_WRONLY
@@ -346,7 +353,7 @@ func (d Driver) download(ctx context.Context, a asset, part string, pageOK bool)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	if _, err := io.Copy(f, body); err != nil {
 		f.Close()
 		// The partial stays: those bytes are good as far as they go, and the
 		// next run resumes from them.
@@ -370,17 +377,30 @@ func (d Driver) download(ctx context.Context, a asset, part string, pageOK bool)
 	return f.Close()
 }
 
-// isPage reports whether a server says it is sending a web page. That is what
-// comes back from the page a download link is on, from a video site, and from a
-// login that got in the way, all with 200 OK. Kept under the item's name, it
-// would be recorded as held.
-func isPage(contentType string) bool {
+// isPage reports whether a server is sending a web page. That is what comes back
+// from the page a download link is on, from a video site, and from a login that
+// got in the way, all with 200 OK. Kept under the item's name, it would be
+// recorded as held. head is the first of what it sends, and start is whether
+// that is also the first of the file.
+//
+// Neither the label nor the bytes settle it alone. Servers label files as HTML,
+// so what is plainly not text is let through. A README may well begin with an
+// HTML tag, so anything labelled as some other text is what it says, and with no
+// such label only the opening of a whole HTML document counts.
+func isPage(contentType string, head []byte, start bool) bool {
 	kind, _, err := mime.ParseMediaType(contentType)
 	if err != nil {
 		kind, _, _ = strings.Cut(contentType, ";")
 		kind = strings.ToLower(strings.TrimSpace(kind))
 	}
-	return kind == "text/html" || kind == "application/xhtml+xml"
+	if kind == "text/html" || kind == "application/xhtml+xml" {
+		return strings.HasPrefix(http.DetectContentType(head), "text/")
+	}
+	if !start || strings.HasPrefix(kind, "text/") {
+		return false
+	}
+	opening := bytes.ToLower(bytes.TrimSpace(bytes.TrimPrefix(head, []byte("\xef\xbb\xbf"))))
+	return bytes.HasPrefix(opening, []byte("<!doctype html")) || bytes.HasPrefix(opening, []byte("<html"))
 }
 
 // isPageName reports whether a file is meant to be a web page.
@@ -395,7 +415,9 @@ func isPageName(name string) bool {
 func pageError(asked string, got *url.URL) error {
 	where := ""
 	if got != nil && got.String() != asked {
-		where = " (it led to " + got.Redacted() + ")"
+		// Only where it is: what follows is often a token, and this gets logged.
+		at := url.URL{Scheme: got.Scheme, Host: got.Host, Path: got.Path}
+		where = " (it led to " + at.String() + ")"
 	}
 	return fmt.Errorf("%s is a web page, not a file%s. Nothing was kept. "+
 		"Use the address the download link on that page points to", asked, where)
