@@ -331,7 +331,7 @@ func (d Driver) download(ctx context.Context, a asset, part string, pageOK bool)
 		os.Remove(part)
 		return errors.New("the partial download no longer matches the file upstream; discarded, retry")
 	default:
-		return fmt.Errorf("%s: %s", a.URL, resp.Status)
+		return fmt.Errorf("%s: %s", masked(a.URL), resp.Status)
 	}
 
 	body := bufio.NewReaderSize(resp.Body, 512)
@@ -420,7 +420,16 @@ func pageError(asked string, got *url.URL) error {
 		where = " (it led to " + at.String() + ")"
 	}
 	return fmt.Errorf("%s is a web page, not a file%s. Nothing was kept. "+
-		"Use the address the download link on that page points to", asked, where)
+		"Use the address the download link on that page points to", masked(asked), where)
+}
+
+// masked is an address from the inventory without the password in it, if it has
+// one. The rest is what the owner wrote, and what tells one link from another.
+func masked(address string) string {
+	if u, err := url.Parse(address); err == nil && u.User != nil {
+		return u.Redacted()
+	}
+	return address
 }
 
 // outOfSpace turns ENOSPC into something worth reading on a bad day.
