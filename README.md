@@ -59,6 +59,11 @@ writes it into `~/.config/code-pantry/settings.yaml` (or the file `-config` or
 which settings file is in play. Without either, the base is
 `/mnt/data/code-pantry`.
 
+**A download's `url:` is the address of the file itself**, not of the page it is on.
+If a web page comes back, `sync` fails that item and keeps nothing of it. A file
+that is meant to be a page is fine, by its `.html` name. If a server wrongly calls
+a file a page, give the item its `checksum:` and that decides.
+
 `./inventory.yaml` is the default; `-inventory <path>` points anywhere else.
 The header of the repository's `inventory.yaml` documents every field.
 

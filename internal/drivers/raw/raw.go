@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -253,7 +254,9 @@ func (d Driver) fetch(ctx context.Context, a asset, dest, want string) (sum, act
 	}
 
 	part := final + digest.PartialSuffix
-	if err := d.download(ctx, a, part); err != nil {
+	// A checksum somebody wrote down settles what the bytes are, whatever the
+	// server calls them.
+	if err := d.download(ctx, a, part, want != "" || isPageName(a.Name)); err != nil {
 		return "", "", err
 	}
 
@@ -290,8 +293,9 @@ func (d Driver) fetch(ctx context.Context, a asset, dest, want string) (sum, act
 }
 
 // download writes the asset to part, resuming an interrupted attempt when the
-// server allows it and starting again cleanly when it does not.
-func (d Driver) download(ctx context.Context, a asset, part string) error {
+// server allows it and starting again cleanly when it does not. A web page is
+// refused before anything is written, unless pageOK.
+func (d Driver) download(ctx context.Context, a asset, part string, pageOK bool) error {
 	var have int64
 	if fi, err := os.Stat(part); err == nil && fi.Mode().IsRegular() {
 		have = fi.Size()
@@ -328,6 +332,10 @@ func (d Driver) download(ctx context.Context, a asset, part string) error {
 		return fmt.Errorf("%s: %s", a.URL, resp.Status)
 	}
 
+	if !pageOK && isPage(resp.Header.Get("Content-Type")) {
+		return pageError(a.URL, resp.Request.URL)
+	}
+
 	flags := os.O_CREATE | os.O_WRONLY
 	if append_ {
 		flags |= os.O_APPEND
@@ -360,6 +368,37 @@ func (d Driver) download(ctx context.Context, a asset, part string) error {
 		return err
 	}
 	return f.Close()
+}
+
+// isPage reports whether a server says it is sending a web page. That is what
+// comes back from the page a download link is on, from a video site, and from a
+// login that got in the way, all with 200 OK. Kept under the item's name, it
+// would be recorded as held.
+func isPage(contentType string) bool {
+	kind, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		kind, _, _ = strings.Cut(contentType, ";")
+		kind = strings.ToLower(strings.TrimSpace(kind))
+	}
+	return kind == "text/html" || kind == "application/xhtml+xml"
+}
+
+// isPageName reports whether a file is meant to be a web page.
+func isPageName(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".html", ".htm", ".xhtml", ".shtml", ".mhtml":
+		return true
+	}
+	return false
+}
+
+func pageError(asked string, got *url.URL) error {
+	where := ""
+	if got != nil && got.String() != asked {
+		where = " (it led to " + got.Redacted() + ")"
+	}
+	return fmt.Errorf("%s is a web page, not a file%s. Nothing was kept. "+
+		"Use the address the download link on that page points to", asked, where)
 }
 
 // outOfSpace turns ENOSPC into something worth reading on a bad day.
