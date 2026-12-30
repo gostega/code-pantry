@@ -128,3 +128,22 @@ func TestResumingInFrontOfATagIsNotAPage(t *testing.T) {
 		t.Errorf("%+v, %q", res, b)
 	}
 }
+
+func TestAPasswordInAnAddressIsNotPrinted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gone.iso" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte("<html>"))
+	}))
+	defer srv.Close()
+	at := strings.Replace(srv.URL, "://", "://me:hunter2@", 1)
+	for _, path := range []string{"/gone.iso", "/page.iso?v=abc"} {
+		res := Driver{}.Sync(context.Background(), Request{Name: "a", URL: at + path}, t.TempDir())
+		if res.Err == nil || strings.Contains(res.Err.Error(), "hunter2") || !strings.Contains(res.Err.Error(), path) {
+			t.Errorf("%s: %v", path, res.Err)
+		}
+	}
+}
