@@ -138,3 +138,15 @@ func TestTheFixtureStillMatchesUpstream(t *testing.T) {
 			stored.TagName, live.TagName, fixture)
 	}
 }
+
+func TestAReleaseDownloadURLNamesItsVersion(t *testing.T) {
+	for url, want := range map[string]string{
+		"https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-linux-amd64": "jq-1.8.1",
+		"https://github.com/jqlang/jq/archive/refs/heads/master.zip":             "",
+		"https://example.invalid/a/b/releases/download/v9/thing":                 "",
+	} {
+		if got := downloadTag(url); got != want {
+			t.Errorf("%s: %q, want %q", url, got, want)
+		}
+	}
+}

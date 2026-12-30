@@ -120,7 +120,7 @@ func (d Driver) Sync(ctx context.Context, req Request, dest string) drivers.Resu
 		return finish()
 	}
 
-	assets, err := d.resolve(ctx, req)
+	assets, version, err := d.resolve(ctx, req)
 	if err != nil {
 		// Resolution failing — GitHub unreachable, rate-limited, a release
 		// retagged — must not disturb what is already on the disk. Whatever is
@@ -165,6 +165,11 @@ func (d Driver) Sync(ctx context.Context, req Request, dest string) drivers.Resu
 
 	res.SizeBytes = dirSize(dest)
 	res.SHA256 = itemDigest(dest, assets, sums)
+
+	if len(problems) == 0 {
+		// Only a whole release is that version. Half of one is not.
+		res.Version = version
+	}
 
 	switch {
 	case len(problems) > 0:

@@ -501,7 +501,7 @@ func TestAnotherDriveOfTheSameNameIsNotOurs(t *testing.T) {
 	p, _ := placePantry(t)
 	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
 	place(t, p)
-	for _, n := range []string{"assets", "critical-assets", "manifests", target.MarkerName} {
+	for _, n := range []string{"assets", "critical-assets", "manifests", SignpostName, target.MarkerName} {
 		os.RemoveAll(filepath.Join(dir, n))
 	}
 	if err := target.Write(dir, target.Marker{CID: model.NewCID(), ID: "stick", Accepts: target.Accepts{Where: everything}}); err != nil {

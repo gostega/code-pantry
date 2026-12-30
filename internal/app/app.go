@@ -541,7 +541,7 @@ func (p *Pantry) Scan() (ScanResult, error) {
 		// it agree with intent by lying about reality.
 		if err := p.Store.RecordPresence(ledger.Presence{
 			CID: cid, TargetID: p.LocalTargetID, Path: at.RelPath,
-			SizeBytes: at.SizeBytes, SHA256: at.SHA256,
+			SizeBytes: at.SizeBytes, SHA256: at.SHA256, Version: p.mirrorVersion(cid, at),
 		}); err != nil {
 			out.Errors = append(out.Errors, err)
 		}
@@ -744,6 +744,13 @@ func rawSourceURL(it model.Item, all []model.Item) string {
 // driver just checksummed byte for byte ends up in the ledger with no checksum
 // at all — the one item where it matters most.
 func (p *Pantry) recordSynced(it model.Item, r drivers.Result) error {
+	if r.SizeBytes == 0 && r.SHA256 == "" && r.Version != "" {
+		// A mirror: the driver knows what it holds and not how big it is. The
+		// scan that follows measures it.
+		if cid, ok := p.Store.FindByName(it.Name); ok {
+			return p.Store.SetVersion(cid, p.LocalTargetID, r.Version)
+		}
+	}
 	if r.SizeBytes == 0 && r.SHA256 == "" {
 		// Nothing landed: a skip, or a failure before any bytes existed. Saying
 		// "present, zero bytes" would be worse than saying nothing.
@@ -755,8 +762,22 @@ func (p *Pantry) recordSynced(it model.Item, r drivers.Result) error {
 	}
 	return p.Store.RecordPresence(ledger.Presence{
 		CID: cid, TargetID: p.LocalTargetID, Path: it.RelPath(),
-		SizeBytes: r.SizeBytes, SHA256: r.SHA256,
+		SizeBytes: r.SizeBytes, SHA256: r.SHA256, Version: r.Version,
 	})
+}
+
+// mirrorVersion asks a git mirror on the shelf what it holds, when the ledger
+// does not know or the mirror has changed size since. Asking every mirror on
+// every scan would start two processes for each one to learn nothing.
+func (p *Pantry) mirrorVersion(cid string, at scan.Found) string {
+	if !at.IsGitDir {
+		return ""
+	}
+	had, ok := p.Store.PresenceAt(cid, p.LocalTargetID)
+	if ok && had.Version != "" && had.SizeBytes == at.SizeBytes {
+		return ""
+	}
+	return gitdriver.Version(context.Background(), at.Path)
 }
 
 // Rows returns the ledger contents with a summary.
@@ -782,12 +803,16 @@ func (p *Pantry) Export() error {
 	if err != nil {
 		return err
 	}
+	here, err := p.here(p.LocalTargetID, rows, hostname())
+	if err != nil {
+		return err
+	}
 	f, err := os.Create(p.IndexHTML())
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return render.HTML(f, rows, sum, p.Store.Generation())
+	return render.HTML(f, rows, sum, p.Store.Generation(), here)
 }
 
 // Flush bumps the generation and regenerates the derived surfaces. Called after

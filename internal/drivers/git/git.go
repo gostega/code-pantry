@@ -51,7 +51,7 @@ func Sync(ctx context.Context, url, dest string) Result {
 			os.RemoveAll(dest)
 			res.Action, res.Err = "failed", fmt.Errorf("clone: %w: %s", err, out)
 		} else {
-			res.Action = "cloned"
+			res.Action, res.Version = "cloned", Version(ctx, dest)
 		}
 		res.Duration = time.Since(start)
 		return res
@@ -71,6 +71,7 @@ func Sync(ctx context.Context, url, dest string) Result {
 	} else {
 		res.Action = "updated"
 	}
+	res.Version = Version(ctx, dest)
 	res.Duration = time.Since(start)
 	return res
 }
@@ -122,6 +123,23 @@ func Check(ctx context.Context, dir string) error {
 		return nil
 	}
 	return err
+}
+
+// Version names what a mirror holds, for somebody choosing between two copies:
+// `git describe` of its default branch, and that commit's date. Empty when there
+// is nothing to describe, as in a repository with no commits.
+//
+// Only for the pantry's own mirrors. A repository's config can name programs for
+// git to run, so this is never pointed at one on removable media.
+func Version(ctx context.Context, dir string) string {
+	name, err := run(ctx, dir, "git", "describe", "--tags", "--always", "HEAD")
+	if err != nil || name == "" {
+		return ""
+	}
+	if day, err := run(ctx, dir, "git", "log", "-1", "--format=%cs", "HEAD"); err == nil && day != "" {
+		name += " (" + day + ")"
+	}
+	return name
 }
 
 // headRefs returns a cheap fingerprint of every ref, used to tell "updated"

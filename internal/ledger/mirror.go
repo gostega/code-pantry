@@ -63,6 +63,9 @@ func WriteMirror(path string, rows []Row, generation int) error {
 			fmt.Fprintf(&b, "      - target: %s\n", c.TargetID)
 			fmt.Fprintf(&b, "        state: %s\n", state)
 			fmt.Fprintf(&b, "        path: %s\n", c.Path)
+			if c.Version != "" {
+				fmt.Fprintf(&b, "        version: %q\n", c.Version)
+			}
 			fmt.Fprintf(&b, "        size_bytes: %d\n", c.SizeBytes)
 			if c.SHA256 != "" {
 				fmt.Fprintf(&b, "        sha256: %s\n", c.SHA256)

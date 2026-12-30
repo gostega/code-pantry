@@ -15,7 +15,8 @@ import (
 // DefaultAPIBase is GitHub's REST API.
 const DefaultAPIBase = "https://api.github.com"
 
-// resolve turns one Request into the concrete files to fetch.
+// resolve turns one Request into the concrete files to fetch, and the release
+// they belong to when the URL or the listing names one.
 //
 // Three shapes, in order of how much the tool has to know:
 //
@@ -26,27 +27,42 @@ const DefaultAPIBase = "https://api.github.com"
 //   - a GitHub release listing with neither: refused. Downloading that URL gets
 //     an HTML page, and quietly storing a web page as though it were an ISO is
 //     the exact failure a pantry cannot afford.
-func (d Driver) resolve(ctx context.Context, req Request) ([]asset, error) {
+func (d Driver) resolve(ctx context.Context, req Request) ([]asset, string, error) {
 	owner, repo, ref, listing := parseGitHubRelease(req.URL)
 	wantsMatching := req.FilePattern != "" || len(req.Files) > 0
 
 	if !wantsMatching {
 		if listing {
-			return nil, fmt.Errorf("%s is a release listing, not a file: "+
+			return nil, "", fmt.Errorf("%s is a release listing, not a file: "+
 				"add file_pattern or files to say which assets you want", req.URL)
 		}
-		return []asset{{Name: urlFilename(req.URL, req.Name), URL: req.URL}}, nil
+		return []asset{{Name: urlFilename(req.URL, req.Name), URL: req.URL}}, downloadTag(req.URL), nil
 	}
 	if !listing {
-		return nil, fmt.Errorf("file_pattern and files need a GitHub release URL to match against; "+
+		return nil, "", fmt.Errorf("file_pattern and files need a GitHub release URL to match against; "+
 			"%s is not one", req.URL)
 	}
 
 	release, err := d.release(ctx, owner, repo, ref)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return matchAssets(release, req)
+	assets, err := matchAssets(release, req)
+	return assets, release.TagName, err
+}
+
+// downloadTag is the tag in a GitHub release-download URL, or empty. Nothing is
+// guessed from any other URL: a wrong version is worse than none.
+func downloadTag(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || strings.TrimPrefix(strings.ToLower(u.Host), "www.") != "github.com" {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) == 6 && parts[2] == "releases" && parts[3] == "download" {
+		return parts[4]
+	}
+	return ""
 }
 
 type ghAsset struct {

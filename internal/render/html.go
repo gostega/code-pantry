@@ -24,6 +24,35 @@ func SetVersion(v string) {
 	}
 }
 
+// Here is the medium a page is written onto: the one in the reader's hand.
+type Here struct {
+	ID, Name string
+	// Pantry is set for the pantry's own page, which is for its keeper. On any
+	// other medium the reader is somebody who was handed a stick.
+	Pantry bool
+	// PantryID is the pantry's own id, wherever this page is.
+	PantryID string
+	// Filled is when place last left nothing missing here; Missing is what the
+	// plan wants here and is not.
+	Filled  time.Time
+	Missing []string
+	// Names is what to call each medium, by id, and Files what each item's copy
+	// here consists of, by cid.
+	Names map[string]string
+	Files map[string]Holding
+}
+
+// Holding is one item's copy, as somebody browsing the medium would find it.
+type Holding struct {
+	Files  []File
+	More   int  // files past the ones named
+	Git    bool // a bare repository, which has no files to open
+	Single bool // the path is the file itself
+}
+
+// File is one file of an item, named from the item's folder.
+type File struct{ Name, Size string }
+
 // HTML writes the static index.
 //
 // This is the SURVIVAL surface (spec.md §9). It has the hardest constraint in
@@ -35,7 +64,7 @@ func SetVersion(v string) {
 // The page names the build that wrote it for the same reason the marker does: it
 // is read off a drive with nothing else plugged in, and "which build produced
 // this?" then has no other way to be answered.
-func HTML(w io.Writer, rows []ledger.Row, sum ledger.Summary, generation int) error {
+func HTML(w io.Writer, rows []ledger.Row, sum ledger.Summary, generation int, here Here) error {
 	sorted := append([]ledger.Row(nil), rows...)
 	sort.SliceStable(sorted, func(i, j int) bool {
 		a, b := sorted[i], sorted[j]
@@ -45,9 +74,18 @@ func HTML(w io.Writer, rows []ledger.Row, sum ledger.Summary, generation int) er
 		return a.Size() > b.Size()
 	})
 
+	type viewCopy struct {
+		Medium, Path, Version, Seen string
+		Here, Elsewhere             bool
+	}
 	type viewRow struct {
-		Name, Kind, Class, Rec, Action, Size, Where, Notes string
-		Tone                                               string
+		Name, Kind, Class, Rec, Action, Size, Notes string
+		Tone                                        string
+		Copies                                      []viewCopy
+	}
+	type viewHeld struct {
+		Name, Version, Newer, Path, Size, Notes string
+		Holding
 	}
 	type view struct {
 		Generated  string
@@ -61,6 +99,9 @@ func HTML(w io.Writer, rows []ledger.Row, sum ledger.Summary, generation int) er
 		ProtectFmt string
 		NoCopy     int
 		Rows       []viewRow
+		Here       Here
+		Filled     string
+		Held       []viewHeld
 		ByRec      []struct {
 			Label, Size string
 			Count       int
@@ -78,6 +119,10 @@ func HTML(w io.Writer, rows []ledger.Row, sum ledger.Summary, generation int) er
 		Protected:  sum.Protected,
 		ProtectFmt: Bytes(sum.Protected.Bytes),
 		NoCopy:     sum.NoCopyAnywhere,
+		Here:       here,
+	}
+	if !here.Filled.IsZero() {
+		v.Filled = here.Filled.Local().Format("2006-01-02")
 	}
 	for _, b := range sum.ByRecoverability {
 		if b.Count == 0 {
@@ -89,14 +134,59 @@ func HTML(w io.Writer, rows []ledger.Row, sum ledger.Summary, generation int) er
 		}{b.Label, Bytes(b.Bytes), b.Count})
 	}
 	for _, r := range sorted {
-		v.Rows = append(v.Rows, viewRow{
+		row := viewRow{
 			Name: r.Name, Kind: string(r.Kind), Class: string(r.StorageClass),
 			Rec: string(r.Recoverability), Action: action(r.Recoverability),
-			Size: Bytes(r.Size()), Where: where(r), Notes: r.Notes,
-			Tone: tone(r.Recoverability),
-		})
+			Size: Bytes(r.Size()), Notes: r.Notes, Tone: tone(r.Recoverability),
+		}
+		if !here.Pantry {
+			row.Action = replaceable(r.Recoverability)
+		}
+		var onPantry string
+		for _, c := range r.Copies {
+			if c.TargetID == here.PantryID {
+				onPantry = c.Version
+			}
+		}
+		for _, c := range r.Copies {
+			vc := viewCopy{Medium: here.Names[c.TargetID], Path: c.Path, Version: c.Version, Here: c.TargetID == here.ID}
+			if vc.Medium == "" {
+				vc.Medium = c.TargetID
+			}
+			if vc.Elsewhere = !c.TargetOnline && !vc.Here; vc.Elsewhere && !c.LastSeen.IsZero() {
+				vc.Seen = c.LastSeen.Format("2006-01-02")
+			}
+			row.Copies = append(row.Copies, vc)
+			if vc.Here && !here.Pantry {
+				held := viewHeld{Name: r.Name, Version: c.Version, Path: c.Path,
+					Size: Bytes(c.SizeBytes), Notes: r.Notes, Holding: here.Files[r.CID]}
+				if onPantry != "" && c.Version != "" && onPantry != c.Version {
+					held.Newer = onPantry
+				}
+				v.Held = append(v.Held, held)
+			}
+		}
+		v.Rows = append(v.Rows, row)
 	}
+	// Somebody looking for a tool looks for its name.
+	sort.SliceStable(v.Held, func(i, j int) bool { return v.Held[i].Name < v.Held[j].Name })
 	return indexTmpl.Execute(w, v)
+}
+
+// replaceable says what an item's recoverability means to somebody holding a
+// drive. The pantry's own words (PROTECT, DISPOSABLE) are advice about freeing
+// space there, and on a stick they read as "this one doesn't matter".
+func replaceable(r model.Recoverability) string {
+	switch r {
+	case model.NotRecoverable:
+		return "can't be remade"
+	case model.RecoverabilityUnknown:
+		return "not decided"
+	case model.FullyRecoverable:
+		return "can be remade"
+	default:
+		return "might be remade"
+	}
 }
 
 func tone(r model.Recoverability) string {
@@ -122,7 +212,7 @@ var indexTmpl = template.Must(template.New("index").Funcs(template.FuncMap{
 }).Parse(`<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>code-pantry</title>
+<title>{{if .Here.Pantry}}code-pantry{{else}}What is on {{.Here.Name}}{{end}}</title>
 <style>
   /* Everything inlined on purpose: this file must open from the drive with no
      network, no server and no code-pantry binary. */
@@ -172,11 +262,58 @@ var indexTmpl = template.Must(template.New("index").Funcs(template.FuncMap{
   .nm{font-weight:600}
   .meta{color:var(--muted);font-size:.78rem}
   .note{color:var(--muted);font-size:.78rem;margin-top:.25rem;max-width:32rem}
+  h2{font-size:1.05rem;margin:2rem 0 .6rem}
+  code{font:.92em/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+  .fresh{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--keep);
+         border-radius:.6rem;padding:.8rem 1.1rem;margin-bottom:1rem;font-size:.9rem}
+  .fresh.stale{border-left-color:var(--investigate)}
+  .ver{font-variant-numeric:tabular-nums}
+  .files{list-style:none;margin:.3rem 0 0;padding:0}
+  .files li{padding:.1rem 0}
+  .copy{padding:.1rem 0}
+  .held table{min-width:0}
   footer{margin-top:2rem;color:var(--muted);font-size:.78rem;line-height:1.6}
   .warn{background:var(--panel);border:1px solid var(--investigate);border-radius:.6rem;
         padding:.8rem 1.1rem;margin-bottom:1.5rem;font-size:.85rem}
 </style>
 <div class="wrap">
+  {{if not .Here.Pantry}}
+  <h1>{{.Here.Name}}</h1>
+  <div class="sub">One drive of a code-pantry · this list was made {{.Generated}} by code-pantry {{.Version}}</div>
+
+  <div class="fresh{{if or (not .Filled) .Here.Missing}} stale{{end}}">
+    {{if .Filled}}<strong>Last brought up to date {{.Filled}}.</strong> Anything newer than that is not on it.
+    {{else}}<strong>Not recorded as brought up to date.</strong> What is listed below was found on it when this list was made.{{end}}
+    {{if .Here.Missing}}<div class="note">Meant for this drive, and not on it: {{range $i, $m := .Here.Missing}}{{if $i}}, {{end}}{{$m}}{{end}}.</div>{{end}}
+  </div>
+
+  <h2>On this drive</h2>
+  {{if .Held}}
+  <div class="scroll held">
+  <table>
+    <thead><tr><th>Item</th><th>Where, from the top of the drive</th><th class="num">Size</th></tr></thead>
+    <tbody>
+    {{range .Held}}
+      <tr>
+        <td><div class="nm">{{.Name}}</div>
+            {{if .Version}}<div class="ver">{{.Version}}</div>{{end}}
+            {{if .Newer}}<div class="note">The pantry had {{.Newer}} when this list was made.</div>{{end}}
+            {{if .Notes}}<div class="note">{{.Notes}}</div>{{end}}</td>
+        <td><code>{{.Path}}{{if and (not .Single) (not .Git)}}/{{end}}</code>
+            {{if .Git}}<div class="note">A git repository. To get files you can open: <code>git clone "{{.Path}}"</code></div>{{end}}
+            {{if .Files}}<ul class="files">{{range .Files}}<li><code>{{.Name}}</code> <span class="meta">{{.Size}}</span></li>{{end}}
+            {{if .More}}<li class="meta">and {{.More}} more</li>{{end}}</ul>{{end}}</td>
+        <td class="num">{{.Size}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{else}}<p class="meta">Nothing from the pantry is on this drive yet.</p>{{end}}
+
+  <h2>Everything the pantry holds</h2>
+  <div class="sub">Including what is on other drives. {{.Items}} items · {{.Total}}</div>
+  {{else}}
   <h1>code-pantry</h1>
   <div class="sub">{{.Items}} items · {{.Total}} tracked · generated {{.Generated}} by code-pantry {{.Version}} · ledger generation {{.Generation}}</div>
 
@@ -206,10 +343,11 @@ var indexTmpl = template.Must(template.New("index").Funcs(template.FuncMap{
     <div class="bar"><span class="t">{{.Label}}</span><span>{{.Count}} · {{.Size}}</span></div>
     {{end}}
   </div>
+  {{end}}
 
   <div class="scroll">
   <table>
-    <thead><tr><th>Action</th><th>Item</th><th class="num">Size</th><th>Where</th></tr></thead>
+    <thead><tr><th>{{if .Here.Pantry}}Action{{else}}If lost{{end}}</th><th>Item</th><th class="num">Size</th><th>Where</th></tr></thead>
     <tbody>
     {{range .Rows}}
       <tr class="{{.Tone}}">
@@ -218,7 +356,8 @@ var indexTmpl = template.Must(template.New("index").Funcs(template.FuncMap{
             <div class="meta">{{.Kind}} · {{.Class}} · {{.Rec}}</div>
             {{if .Notes}}<div class="note">{{.Notes}}</div>{{end}}</td>
         <td class="num">{{.Size}}</td>
-        <td class="meta">{{.Where}}</td>
+        <td class="meta">{{range .Copies}}<div class="copy">{{if .Here}}<strong>{{if $.Here.Pantry}}Here{{else}}This drive{{end}}</strong>{{else}}{{.Medium}}{{end}}{{if .Elsewhere}} (elsewhere{{if .Seen}}, seen {{.Seen}}{{end}}){{end}}{{if .Version}} · {{.Version}}{{end}}<br><code>{{.Path}}</code></div>
+            {{else}}— not held anywhere{{end}}</td>
       </tr>
     {{end}}
     </tbody>
@@ -226,9 +365,9 @@ var indexTmpl = template.Must(template.New("index").Funcs(template.FuncMap{
   </div>
 
   <footer>
-    <p><strong>If you have to free space</strong>, work down the list from DISPOSABLE.
+    {{if .Here.Pantry}}<p><strong>If you have to free space</strong>, work down the list from DISPOSABLE.
     Never delete anything marked INVESTIGATE before looking at it — “unknown” means
-    nobody has decided yet, not that it is unimportant.</p>
+    nobody has decided yet, not that it is unimportant.</p>{{end}}
     <p>This page is self-contained. It needs no internet connection, no server, and no
     code-pantry binary. Copy it anywhere and it still works.</p>
   </footer>

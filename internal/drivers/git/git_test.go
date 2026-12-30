@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -178,5 +179,17 @@ func TestCheckTellsDamageFromBadStyle(t *testing.T) {
 	}
 	if err := Check(context.Background(), dest); err == nil {
 		t.Error("a rotten object passed")
+	}
+}
+
+func TestTheVersionIsTheLatestTagAndItsDate(t *testing.T) {
+	up := upstream(t)
+	dest := filepath.Join(t.TempDir(), "thing.git")
+	if r := Sync(context.Background(), up, dest); !regexp.MustCompile(`^v0\.1\.0 \(\d{4}-\d\d-\d\d\)$`).MatchString(r.Version) {
+		t.Errorf("at the tag: %q", r.Version)
+	}
+	commitMore(t, up)
+	if r := Sync(context.Background(), up, dest); !strings.HasPrefix(r.Version, "v0.1.0-1-g") {
+		t.Errorf("one commit past the tag: %q", r.Version)
 	}
 }

@@ -50,10 +50,7 @@ func (p *Pantry) replicate(only string) ([]ReplicaResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	host, err := os.Hostname()
-	if err != nil || host == "" {
-		host = "unknown"
-	}
+	host := hostname()
 
 	var out []ReplicaResult
 	for _, v := range views {
@@ -117,12 +114,29 @@ func (p *Pantry) replicateTo(was target.Marker, rows []ledger.Row, host string) 
 		}
 	}
 
+	here, err := p.here(m.ID, scoped, host)
+	if err != nil {
+		return nil, err
+	}
+	if host == "" {
+		host = "unknown"
+	}
 	meta := ledger.SnapshotMeta{
+		Label: m.Label, Filled: here.Filled, Files: map[string][]string{},
 		SourceMachine: host,
 		TargetID:      m.ID,
 		Generation:    p.Store.Generation(),
 		Scope:         string(m.ManifestScope),
 		PantryPath:    p.Settings.Base,
+	}
+
+	for cid, h := range here.Files {
+		for _, f := range h.Files {
+			meta.Files[cid] = append(meta.Files[cid], f.Name)
+		}
+		if h.More > 0 {
+			meta.Files[cid] = append(meta.Files[cid], fmt.Sprintf("… and %d more", h.More))
+		}
 	}
 
 	var wrote []string
@@ -140,7 +154,7 @@ func (p *Pantry) replicateTo(was target.Marker, rows []ledger.Row, host string) 
 		return wrote, err
 	}
 	if err := write("index.html", func(w io.Writer) error {
-		return render.HTML(w, scoped, ledger.Summarise(scoped), p.Store.Generation())
+		return render.HTML(w, scoped, ledger.Summarise(scoped), p.Store.Generation(), here)
 	}); err != nil {
 		return wrote, err
 	}
@@ -164,6 +178,17 @@ func (p *Pantry) replicateTo(was target.Marker, rows []ledger.Row, host string) 
 	// The guarantee, enforced rather than merely intended: no database ever
 	// reaches a replica. If one is here, something put it here, and saying so
 	// is better than letting it sit looking authoritative.
+	// And one line at the top of the drive, where somebody handed it looks first.
+	// A README.txt that is already there is somebody's own, and stays.
+	if _, err := root.Lstat(SignpostName); errors.Is(err, fs.ErrNotExist) {
+		if err := writeRooted(root, SignpostName, func(w io.Writer) error {
+			_, err := io.WriteString(w, Signpost)
+			return err
+		}); err != nil {
+			return wrote, err
+		}
+		wrote = append(wrote, filepath.Join(m.Root, SignpostName))
+	}
 	if _, err := root.Lstat(path.Join(ManifestsDirName, "ledger.db")); err == nil {
 		return wrote, fmt.Errorf(
 			"%s holds a ledger.db — a replica must never carry the database (docs/adr/0011). "+
@@ -172,6 +197,18 @@ func (p *Pantry) replicateTo(was target.Marker, rows []ledger.Row, host string) 
 	}
 	return wrote, nil
 }
+
+// SignpostName and Signpost are the note at the top of a drive.
+const (
+	SignpostName = "README.txt"
+	Signpost     = `To see what is on this drive, which versions, and where to find each one,
+open this file in a web browser:
+
+    manifests/index.html
+
+manifests/ledger.yaml says the same as plain text.
+`
+)
 
 // writeRooted writes one file on a medium by way of a new one beside it, so that
 // a drive pulled out mid-write keeps the old file, and a link at either name is

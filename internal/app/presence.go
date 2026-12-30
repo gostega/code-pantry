@@ -198,6 +198,11 @@ func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (int, int, [
 					pr.SHA256 = sum
 				}
 			}
+			// The same bytes as the pantry's are the same version, however they
+			// got here.
+			if shelf, ok := p.Store.PresenceAt(cid, p.LocalTargetID); ok && pr.SHA256 != "" && pr.SHA256 == shelf.SHA256 {
+				pr.Version = shelf.Version
+			}
 			if err := p.Store.RecordPresence(pr); err != nil {
 				errs = append(errs, err)
 				continue
