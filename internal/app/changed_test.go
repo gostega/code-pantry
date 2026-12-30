@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,7 +61,7 @@ func TestAScanDoesNotBlessADamagedFile(t *testing.T) {
 			if read(t, filepath.Join(dir, "critical-assets", "proxmox-iso", "blob")) != good {
 				t.Error("the good copy on the stick was replaced")
 			}
-			if v, _ := p.Verify(VerifyOptions{Deep: true}); len(v.Bad) != 1 {
+			if v, _ := p.Verify(context.Background(), VerifyOptions{Deep: true}); len(v.Bad) != 1 {
 				t.Errorf("verify no longer sees it: %+v", v.Bad)
 			}
 
@@ -178,7 +179,7 @@ func TestSyncingANewReleaseIsNotReportedAsDamage(t *testing.T) {
 	if pr.Version != "v2" || pr.SizeBytes != size {
 		t.Errorf("recorded %+v, want v2 at %d bytes", pr, size)
 	}
-	if v, _ := p.Verify(VerifyOptions{Deep: true}); len(v.Bad) != 0 {
+	if v, _ := p.Verify(context.Background(), VerifyOptions{Deep: true}); len(v.Bad) != 0 {
 		t.Errorf("the recorded checksum does not cover both versions: %+v", v.Bad)
 	}
 }
@@ -197,7 +198,7 @@ func TestADamagedDriveCopyStaysMarkedUntilItIsMended(t *testing.T) {
 	cid, _ := p.Store.FindByName("proxmox-iso")
 	marked := func() bool { pr, _ := p.Store.PresenceAt(cid, "stick"); return pr.VerifyResult.Bad() }
 
-	if v, _ := p.Verify(VerifyOptions{Deep: true}); len(v.Bad) != 1 {
+	if v, _ := p.Verify(context.Background(), VerifyOptions{Deep: true}); len(v.Bad) != 1 {
 		t.Fatalf("%+v", v.Bad)
 	}
 	if _, err := p.Sweep(); err != nil || !marked() {

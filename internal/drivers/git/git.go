@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,19 +96,112 @@ var ErrNoGit = errors.New("git is not installed")
 
 // Check reads a whole mirror and reports whether it is sound: every pack and
 // object says what its name says, and everything the refs lead to is there. It
-// is for the pantry's own mirrors, and never run on somebody's stick, whose
-// config could name a program for git to start.
+// is for the pantry's own mirrors. CheckApart is the one for a drive, whose config
+// could name a program for git to start.
 //
 // Complaints about how an old commit was written are not damage. Plenty of real
 // projects have them, and git counts them as errors all the same.
 func Check(ctx context.Context, dir string) error {
-	if _, err := exec.LookPath("git"); err != nil {
+	if !Installed() {
 		return ErrNoGit
 	}
-	out, err := run(ctx, dir, "git", "--git-dir=.", "fsck", "--full", "--no-dangling", "--no-progress")
+	if _, err := os.Stat(filepath.Join(dir, "objects", "info", "alternates")); err == nil {
+		return errBorrows
+	}
+	if err := fsck(ctx, dir); err != nil {
+		return mayRead(filepath.Join(dir, "objects"), err)
+	}
+	return named(ctx, dir)
+}
+
+// Fault is a verdict: the mirror was looked at, and it is damaged. Any other
+// error from a check means that it could not be made, and says nothing about the
+// mirror.
+type Fault struct{ Why string }
+
+func (f Fault) Error() string { return f.Why }
+
+// errBorrows is a mirror whose objects are partly in another folder. git is happy
+// with it for as long as that folder is there.
+var errBorrows = Fault{"it borrows objects from another folder (objects/info/alternates), so it is not whole by itself"}
+
+// notAboutTheMirror is what git says when it is git, or this machine, that is not
+// up to the job.
+var notAboutTheMirror = []string{
+	"unknown repository extension", "Expected git repo version", "dubious ownership",
+	"ermission denied", "ut of memory", "annot allocate memory", "oo many open files",
+}
+
+// mayRead turns a bad answer into none when there are objects that this user is
+// not allowed to read. git reports those as missing or broken.
+func mayRead(objects string, answer error) error {
+	err := filepath.WalkDir(objects, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			var f *os.File
+			if f, err = os.Open(p); err == nil {
+				f.Close()
+			}
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return answer
+}
+
+func verdict(says string) error {
+	for _, s := range notAboutTheMirror {
+		if strings.Contains(says, s) {
+			return errors.New("git could not check it: " + says)
+		}
+	}
+	return Fault{"git fsck says: " + says}
+}
+
+// named checks that something leads to the commits. fsck follows what the refs
+// lead to, so a mirror that has lost them all has nothing wrong with it, and a
+// clone of it is empty. A repository that never had a commit has no objects
+// either, and is sound.
+func named(ctx context.Context, dir string, env ...string) error {
+	for _, args := range [][]string{
+		{"for-each-ref", "--count=1"},
+		{"rev-parse", "--quiet", "--verify", "HEAD^{commit}"}, // no branch, and a commit checked out
+	} {
+		out, err := runWith(ctx, dir, env, "git", append([]string{"--git-dir=."}, args...)...)
+		if ctx.Err() != nil {
+			return ErrUnfinished
+		}
+		if err == nil && out != "" {
+			return nil
+		}
+	}
+	out, err := runWith(ctx, dir, env, "git", "--git-dir=.", "count-objects", "-v")
+	if err != nil {
+		return fmt.Errorf("git could not count its objects: %s", out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if k, n, _ := strings.Cut(line, ": "); (k == "count" || k == "in-pack") && n != "0" {
+			return Fault{"its list of branches and tags is gone, so nothing leads to its commits"}
+		}
+	}
+	return nil
+}
+
+// ErrUnfinished is a check that was stopped before it had an answer.
+var ErrUnfinished = errors.New("git was stopped before it had finished")
+
+func fsck(ctx context.Context, dir string, env ...string) error {
+	out, err := runWith(ctx, dir, env, "git", "--git-dir=.", "fsck", "--full", "--no-dangling", "--no-progress")
 	var exit *exec.ExitError
 	if err == nil || !errors.As(err, &exit) {
 		return err
+	}
+	if !exit.Exited() {
+		return ErrUnfinished // by Ctrl-C, or for want of memory. Not a verdict
 	}
 	style := false
 	for _, line := range strings.Split(out, "\n") {
@@ -116,13 +210,13 @@ func Check(ctx context.Context, dir string) error {
 			style = true
 		case strings.HasPrefix(line, "warning in "), strings.HasPrefix(line, "notice: "), line == "":
 		default:
-			return errors.New(line)
+			return verdict(line)
 		}
 	}
 	if style && exit.ExitCode() == 1 {
 		return nil
 	}
-	return err
+	return Fault{fmt.Sprintf("git fsck ended with %v, and did not say why", err)}
 }
 
 // Version names what a mirror holds, for somebody choosing between two copies:
@@ -153,6 +247,10 @@ func headRefs(ctx context.Context, dir string) string {
 }
 
 func run(ctx context.Context, dir string, name string, args ...string) (string, error) {
+	return runWith(ctx, dir, nil, name, args...)
+}
+
+func runWith(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	if dir != "" {
 		cmd.Dir = dir
@@ -165,6 +263,7 @@ func run(ctx context.Context, dir string, name string, args ...string) (string, 
 		"GIT_ASKPASS=",
 		"GCM_INTERACTIVE=never",
 	)
+	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }

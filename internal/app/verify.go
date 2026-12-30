@@ -1,15 +1,19 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"time"
 
+	gitdriver "github.com/gostega/code-pantry/internal/drivers/git"
 	"github.com/gostega/code-pantry/internal/ledger"
 	"github.com/gostega/code-pantry/internal/model"
+	"github.com/gostega/code-pantry/internal/target"
 )
 
 // VerifyInterval is how long a copy's verification stays good, by how badly you
@@ -75,6 +79,8 @@ type VerifyReport struct {
 	SkipReason map[string]int
 	Bad        []Discrepancy
 	Errors     []error
+	// Interrupted is set when the pass was stopped part way.
+	Interrupted bool
 }
 
 // Verify re-reads copies and compares them against the ledger.
@@ -85,7 +91,10 @@ type VerifyReport struct {
 // quietly healed the disagreement would destroy the only evidence that anything
 // had happened. Deciding what to do about it is a human's job, with `sync` or a
 // copy from another medium.
-func (p *Pantry) Verify(opts VerifyOptions) (VerifyReport, error) {
+//
+// A git mirror has no checksum, because its bytes change whenever git repacks
+// it. Git itself can say whether it is whole, so for those it is asked.
+func (p *Pantry) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 	rep := VerifyReport{SkipReason: map[string]int{}}
 
 	rows, _, err := p.Rows()
@@ -97,9 +106,11 @@ func (p *Pantry) Verify(opts VerifyOptions) (VerifyReport, error) {
 		return rep, err
 	}
 	roots := map[string]string{p.LocalTargetID: p.Settings.Base}
+	cids := map[string]string{}
 	for _, v := range views {
 		if v.Marker != nil {
 			roots[v.ID] = v.Marker.Root
+			cids[v.ID] = v.Marker.CID
 		}
 	}
 
@@ -115,7 +126,7 @@ func (p *Pantry) Verify(opts VerifyOptions) (VerifyReport, error) {
 			continue
 		}
 		for _, c := range r.Copies {
-			root, online := roots[c.TargetID]
+			_, online := roots[c.TargetID]
 			if !online {
 				// An unplugged medium is skipped, never failed. Same rule as
 				// everywhere else: absent is not missing, and a copy we cannot
@@ -124,7 +135,13 @@ func (p *Pantry) Verify(opts VerifyOptions) (VerifyReport, error) {
 				rep.SkipReason["medium not attached"]++
 				continue
 			}
-			if c.SHA256 == "" {
+			mirror := r.Driver == model.DriverGit
+			if mirror && !gitdriver.Installed() {
+				rep.Skipped++
+				rep.SkipReason["git mirrors, and git is not installed to check them"]++
+				continue
+			}
+			if c.SHA256 == "" && !mirror {
 				// Nothing recorded to compare against. Not a failure — it is
 				// what a large file looks like after a sampling scan.
 				rep.Skipped++
@@ -146,7 +163,6 @@ func (p *Pantry) Verify(opts VerifyOptions) (VerifyReport, error) {
 				rep.SkipReason["verified recently enough for its tier"]++
 				continue
 			}
-			_ = root
 			jobs = append(jobs, job{r, c})
 		}
 	}
@@ -158,13 +174,39 @@ func (p *Pantry) Verify(opts VerifyOptions) (VerifyReport, error) {
 			jobs[j].row.Recoverability.Disposability()
 	})
 
+	gone := map[string]bool{}
 	for i, jb := range jobs {
+		if ctx.Err() != nil {
+			break
+		}
+		if gone[jb.c.TargetID] {
+			rep.Skipped++
+			rep.SkipReason[wentAway]++
+			continue
+		}
 		if opts.Progress != nil {
 			opts.Progress(i+1, len(jobs), jb.row.Name, jb.c.SizeBytes)
 		}
-		res, found, err := p.verifyOne(roots[jb.c.TargetID], jb.c)
+		res, found, err := p.verifyOne(ctx, roots[jb.c.TargetID], jb.row, jb.c)
+		if ctx.Err() != nil {
+			continue // whatever it said, it was not allowed to finish
+		}
+		if res != ledger.VerifyOK && !p.stillThere(jb.c.TargetID, cids[jb.c.TargetID], roots[jb.c.TargetID]) {
+			// Pulled out while it was being read. Everything on it looks missing
+			// or broken from here, and none of that is about the copies.
+			gone[jb.c.TargetID] = true
+			rep.Skipped++
+			rep.SkipReason[wentAway]++
+			rep.Errors = append(rep.Errors, fmt.Errorf(
+				"%s went away while it was being checked. What was not finished is not judged", jb.c.TargetID))
+			continue
+		}
+		if res == ledger.VerifyUnknown {
+			rep.Errors = append(rep.Errors, fmt.Errorf("%s on %s was not checked: %w", jb.row.Name, jb.c.TargetID, err))
+			continue
+		}
 		rep.Checked++
-		if err != nil {
+		if err != nil && res != ledger.VerifyMismatch {
 			rep.Errors = append(rep.Errors, err)
 		}
 		if res == ledger.VerifyOK {
@@ -180,10 +222,27 @@ func (p *Pantry) Verify(opts VerifyOptions) (VerifyReport, error) {
 			rep.Errors = append(rep.Errors, err)
 		}
 	}
+	rep.Interrupted = ctx.Err() != nil
 	return rep, nil
 }
 
-func (p *Pantry) verifyOne(root string, c ledger.Presence) (ledger.VerifyResult, string, error) {
+const wentAway = "on a drive that went away during the check"
+
+// stillThere reports whether a medium that was attached when a pass began still
+// is.
+func (p *Pantry) stillThere(id, cid, root string) bool {
+	if diskGone(root) {
+		return false
+	}
+	if id == p.LocalTargetID {
+		_, err := os.Stat(p.Roots.Manifests)
+		return err == nil
+	}
+	m, err := target.Read(root)
+	return err == nil && m.CID == cid
+}
+
+func (p *Pantry) verifyOne(ctx context.Context, root string, row ledger.Row, c ledger.Presence) (ledger.VerifyResult, string, error) {
 	full, ok := containedJoin(root, c.Path)
 	if !ok {
 		return ledger.VerifyUnreadable, "", fmt.Errorf(
@@ -194,6 +253,26 @@ func (p *Pantry) verifyOne(root string, c ledger.Presence) (ledger.VerifyResult,
 			return ledger.VerifyMissing, "", nil
 		}
 		return ledger.VerifyUnreadable, "", err
+	}
+	if row.Driver == model.DriverGit {
+		check := gitdriver.CheckApart
+		if c.TargetID == p.LocalTargetID {
+			check = gitdriver.Check
+		}
+		if _, err := os.Stat(filepath.Join(full, ".git")); err == nil {
+			full = filepath.Join(full, ".git") // a working copy somebody put there
+		}
+		err := check(ctx, full)
+		var fault gitdriver.Fault
+		switch {
+		case err == nil:
+			return ledger.VerifyOK, "", nil
+		case errors.As(err, &fault):
+			return ledger.VerifyMismatch, "", err
+		}
+		// No verdict. It is not recorded, so what the last check that did finish
+		// said still stands.
+		return ledger.VerifyUnknown, "", err
 	}
 	sum, err := checksumOf(full)
 	if err != nil {

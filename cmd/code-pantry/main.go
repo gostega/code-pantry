@@ -291,7 +291,7 @@ func run() error {
 	case "forget":
 		return cmdForget(p, arg(1), *assumeYes)
 	case "verify":
-		return cmdVerify(p, *deep, *item)
+		return cmdVerify(ctx, p, *deep, *item)
 	case "target":
 		switch arg(1) {
 		case "add":

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sort"
@@ -11,7 +12,7 @@ import (
 	"github.com/gostega/code-pantry/internal/render"
 )
 
-func cmdVerify(p *app.Pantry, deep bool, item string) error {
+func cmdVerify(ctx context.Context, p *app.Pantry, deep bool, item string) error {
 	if _, err := p.Reconcile(); err != nil {
 		return err
 	}
@@ -34,7 +35,7 @@ func cmdVerify(p *app.Pantry, deep bool, item string) error {
 		}
 	}
 
-	rep, err := p.Verify(app.VerifyOptions{Deep: deep, Item: item, Progress: progress})
+	rep, err := p.Verify(ctx, app.VerifyOptions{Deep: deep, Item: item, Progress: progress})
 	if err != nil {
 		return err
 	}
@@ -64,9 +65,25 @@ func cmdVerify(p *app.Pantry, deep bool, item string) error {
 		fmt.Fprintln(os.Stderr, "  ! ", e)
 	}
 
+	if rep.Interrupted {
+		fmt.Println("  stopped before the end. What was checked is recorded")
+	}
+
 	if len(rep.Bad) == 0 {
 		fmt.Println()
-		if rep.Checked == 0 {
+		if rep.Interrupted {
+			if err := p.Flush(); err != nil {
+				return err
+			}
+			os.Exit(130)
+		}
+		if len(rep.Errors) > 0 {
+			fmt.Println("What could be checked matches what the ledger recorded.")
+			if err := p.Flush(); err != nil {
+				return err
+			}
+			os.Exit(2)
+		} else if rep.Checked == 0 {
 			fmt.Println("Nothing was due. `verify --deep` checks everything regardless of tier.")
 		} else {
 			fmt.Println("Everything checked matches what the ledger recorded.")
@@ -83,6 +100,11 @@ func cmdVerify(p *app.Pantry, deep bool, item string) error {
 		fmt.Printf("             on %s at %s\n", d.TargetID, d.Path)
 		switch d.Result {
 		case ledger.VerifyMismatch:
+			if d.Err != nil {
+				fmt.Printf("             %v\n", d.Err)
+				fmt.Println(mendHint(p, d))
+				break
+			}
 			fmt.Printf("             ledger says  %s\n", d.Recorded)
 			fmt.Printf("             disk says    %s\n", d.Found)
 		case ledger.VerifyMissing:
@@ -103,4 +125,15 @@ func cmdVerify(p *app.Pantry, deep bool, item string) error {
 	// a human; this is for everything else.
 	os.Exit(2)
 	return nil
+}
+
+// mendHint says how a damaged mirror gets better. There is no checksum to look
+// for elsewhere, but every other copy can be asked the same question.
+func mendHint(p *app.Pantry, d app.Discrepancy) string {
+	if d.TargetID == p.LocalTargetID {
+		return "             No drive is given this copy. If the project is still online, move the\n" +
+			"             folder away and `sync` again. If not, a drive may have a sound one."
+	}
+	return "             `place` mends it from the pantry's copy. If it is still reported after\n" +
+		"             that, delete the folder from the drive and place it again."
 }
