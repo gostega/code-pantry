@@ -354,3 +354,21 @@ func TestALedgerFromBeforeVersionsOpensAndGainsThem(t *testing.T) {
 		t.Errorf("%+v, %v", all, err)
 	}
 }
+
+// Older builds wrote a misspelt value down as it was, and every renderer took it
+// for something that might be remade.
+func TestAnUnreadableRecoverabilityIsUnknown(t *testing.T) {
+	s := open(t)
+	it := item("photos", model.NotRecoverable)
+	it.Recoverability = "not_recoverable_ofline"
+	if err := s.UpsertItem(it); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Rows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[0].Recoverability != model.RecoverabilityUnknown || Summarise(rows).UnknownRecoverability.Count != 1 {
+		t.Errorf("got %q", rows[0].Recoverability)
+	}
+}

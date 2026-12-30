@@ -74,12 +74,15 @@ type Model struct {
 	cmdMode bool
 	cmdText string
 
+	// mistakes is how many values in the inventory could not be read.
+	mistakes int
+
 	quitting bool
 }
 
 // New builds the model over an already-open pantry.
 func New(p *app.Pantry, version string) Model {
-	return Model{p: p, version: version, cursor: map[view]int{}, now: time.Now()}
+	return Model{p: p, version: version, cursor: map[view]int{}, now: time.Now(), mistakes: len(p.Inventory.Mistakes())}
 }
 
 func (m Model) Init() tea.Cmd { return tea.Batch(m.reload(), tickClock()) }

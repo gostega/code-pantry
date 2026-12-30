@@ -69,6 +69,18 @@ and `sync` still exits with 0.
 `./inventory.yaml` is the default; `-inventory <path>` points anywhere else.
 The header of the repository's `inventory.yaml` documents every field.
 
+**A misspelt value is reported, and the run carries on.** Every command that reads
+the inventory names the item and the values there are, as the last thing it prints,
+and exits with 2. Until you fix it:
+
+- a misspelt `recoverability` counts as `unknown`, so the item shows as INVESTIGATE;
+- an item with a misspelt `driver` isn't fetched;
+- anything else counts as not given;
+- nothing is removed from any [hard mirror](#a-drive-that-holds-exactly-this),
+  because the mistake may be what makes something on it look unwanted.
+
+A misspelt field *name* is different: the file isn't read at all.
+
 ## The two axes
 
 Every item carries two **independent** classifications. This is the idea the
@@ -228,8 +240,8 @@ moment to think; `place -dry-run` is the way to see what it means. With
   copy of an item is missing, damaged or changed since it was recorded, the
   drive keeps what it has of that item.
 - **If `place` can't tell what is extra, it removes nothing** and says why: the
-  policy matches no item, the pantry or your home folder is inside the drive, or
-  a wanted folder is a link.
+  policy matches no item, the inventory has a misspelt value in it, the pantry or
+  your home folder is inside the drive, or a wanted folder is a link.
 - Another disk mounted inside the drive, or a folder that is a pantry medium of
   its own, is left alone.
 

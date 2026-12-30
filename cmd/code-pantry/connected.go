@@ -67,7 +67,7 @@ func cmdConnected(p *app.Pantry, notify bool) error {
 		}
 	}
 	if printDisconnected(os.Stdout, gone) {
-		os.Exit(2)
+		return somethingWrong
 	}
 	return nil
 }

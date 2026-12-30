@@ -1,7 +1,7 @@
 package model
 
 import (
-	"fmt"
+	"errors"
 	"strings"
 )
 
@@ -83,6 +83,9 @@ type Item struct {
 	// as the file spelled it, and Normalise has to stay idempotent.
 	CIDDeclared bool `yaml:"-"`
 
+	// Mistakes is what was set aside when the item was read. See mistake.go.
+	Mistakes []Mistake `yaml:"-"`
+
 	// Legacy carries the pre-rename spellings so the tool can read the maintainer's
 	// curated inventory.yaml without rewriting it. See legacy.go.
 	Legacy LegacyFields `yaml:",inline"`
@@ -92,6 +95,7 @@ type Item struct {
 // overrides a value the human set: an explicit field always wins, because a
 // human may have a reason the tool cannot see.
 func (it *Item) Normalise() []Drift {
+	it.SetAsideMistakes()
 	drift := it.foldLegacy()
 	if it.CID == "" {
 		it.CID = NewCID()
@@ -120,54 +124,17 @@ func (it *Item) Normalise() []Drift {
 	if it.StorageClass == "" {
 		it.StorageClass = DeriveStorageClass(it.Recoverability, it.Kind)
 	}
+	it.explainMistakes()
 	return drift
 }
 
-// Validate reports every problem with the item at once rather than the first,
-// so a person fixing an inventory file sees the whole list in one pass.
+// Validate reports every mistake in the item as one error.
 func (it *Item) Validate() error {
-	var problems []string
-	add := func(err error) {
-		if err != nil {
-			problems = append(problems, err.Error())
-		}
+	var errs []error
+	for _, m := range it.AllMistakes() {
+		errs = append(errs, m)
 	}
-	if it.Name == "" {
-		problems = append(problems, "name is required")
-	}
-	if it.CID != "" {
-		if err := ValidCID(it.CID); err != nil {
-			problems = append(problems, fmt.Sprintf("cid %q is malformed", it.CID))
-		}
-	}
-	add(it.Kind.Valid())
-	add(it.Driver.Valid())
-	add(it.Recoverability.Valid())
-	add(it.StorageClass.Valid())
-	add(it.Classification.Valid())
-	if it.BootstrapRole != "" {
-		add(it.BootstrapRole.Valid())
-	}
-	if it.Copies < 0 {
-		problems = append(problems, "copies cannot be negative")
-	}
-	// A spread naming a field nothing can answer is a constraint that silently
-	// never binds — the same failure a broken `where` rule would be, and
-	// refused for the same reason: it leaves you believing you asked for
-	// something you did not.
-	for _, f := range it.Spread {
-		if !validSpreadField(f) {
-			problems = append(problems, fmt.Sprintf(
-				"spread field %q is not one of %s", f, strings.Join(SpreadFields, ", ")))
-		}
-	}
-	if len(it.Spread) > 0 && it.Copies < 2 {
-		problems = append(problems, "spread needs copies: 2 or more — there is nothing to spread one copy across")
-	}
-	if len(problems) > 0 {
-		return fmt.Errorf("item %q: %s", it.Name, strings.Join(problems, "; "))
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // SpreadFields are the medium fields an item may ask its copies to differ on.
@@ -176,15 +143,6 @@ func (it *Item) Validate() error {
 // it; target.SpreadFields is asserted equal to this by a test, which keeps one
 // list in two places honest without an import that points the wrong way.
 var SpreadFields = []string{"medium_kind", "location"}
-
-func validSpreadField(f string) bool {
-	for _, v := range SpreadFields {
-		if v == f {
-			return true
-		}
-	}
-	return false
-}
 
 // RelPath is where the item's bytes live beneath a pantry root: its storage
 // class directory, then its group, then its name.

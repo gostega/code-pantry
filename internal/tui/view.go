@@ -101,6 +101,9 @@ func (m Model) tabs() string {
 func (m Model) footer() string {
 	var lines []string
 	lines = append(lines, styRule.Render(strings.Repeat("─", m.lineWidth())))
+	if m.mistakes > 0 {
+		lines = append(lines, styAlarm.Render("! "+countOf(m.mistakes, "MISTAKE")+" IN THE INVENTORY — LISTED WHEN YOU QUIT"))
+	}
 
 	switch {
 	case m.cmdMode:
@@ -610,6 +613,9 @@ func (m Model) rowStyle(i int) lipgloss.Style {
 
 func (m Model) visibleRows() int {
 	n := m.height - 12
+	if m.mistakes > 0 {
+		n-- // it has a line of its own above the prompt
+	}
 	if n < 5 {
 		return 5
 	}
