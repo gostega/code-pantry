@@ -2,12 +2,14 @@ package git
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func gitIn(t *testing.T, dir string, args ...string) string {
@@ -58,6 +60,20 @@ func mirrorOf(t *testing.T, initArgs ...string) string {
 	return dest
 }
 
+func loseRefs(t *testing.T, m string) {
+	t.Helper()
+	os.Remove(m + "/packed-refs")
+	os.RemoveAll(m + "/refs")
+	if err := os.MkdirAll(m+"/refs/heads", 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func isFault(err error) bool {
+	var f Fault
+	return errors.As(err, &f)
+}
+
 func TestCheckApartAgreesWithCheck(t *testing.T) {
 	pack := func(t *testing.T, m string) string {
 		packs, _ := filepath.Glob(filepath.Join(m, "objects", "pack", "*.pack"))
@@ -83,6 +99,25 @@ func TestCheckApartAgreesWithCheck(t *testing.T) {
 			os.WriteFile(m+"/refs/heads/y", []byte(strings.Repeat("1", 40)+"\n"), 0o644)
 		}},
 		"a ref that is not one": {bad: true, change: func(t *testing.T, m string) { os.WriteFile(m+"/refs/heads/y", []byte("rot\n"), 0o644) }},
+		"every ref lost":        {bad: true, change: loseRefs},
+		"refs lost, and packed": {bad: true, change: func(t *testing.T, m string) { gitIn(t, m, "repack", "-adq"); loseRefs(t, m) }},
+		"packed refs emptied": {bad: true, change: func(t *testing.T, m string) {
+			gitIn(t, m, "pack-refs", "--all")
+			os.WriteFile(m+"/packed-refs", nil, 0o644)
+		}},
+		"nothing in it yet": {change: func(t *testing.T, m string) {
+			os.RemoveAll(m)
+			gitIn(t, filepath.Dir(m), "init", "-q", "--bare", m)
+		}},
+		"no branch, and a commit checked out": {change: func(t *testing.T, m string) {
+			os.WriteFile(m+"/HEAD", []byte(gitIn(t, m, "rev-parse", "main")+"\n"), 0o644)
+			loseRefs(t, m)
+		}},
+		"objects of another folder": {bad: true, change: func(t *testing.T, m string) {
+			os.Rename(m+"/objects", m+"-objects")
+			os.MkdirAll(m+"/objects/info", 0o755)
+			os.WriteFile(m+"/objects/info/alternates", []byte(m+"-objects\n"), 0o644)
+		}},
 		"a pack cut short": {bad: true, change: func(t *testing.T, m string) {
 			gitIn(t, m, "repack", "-adq")
 			b, _ := os.ReadFile(pack(t, m))
@@ -102,11 +137,11 @@ func TestCheckApartAgreesWithCheck(t *testing.T) {
 			}
 			before := everything(t, m)
 			err := CheckApart(context.Background(), m)
-			if (err != nil) != tc.bad {
+			if (err != nil) != tc.bad || err != nil && !isFault(err) {
 				t.Errorf("CheckApart: %v", err)
 			}
 			if name != "half a ref of ours" { // which git itself takes for a broken ref
-				if err := Check(context.Background(), m); (err != nil) != tc.bad {
+				if err := Check(context.Background(), m); (err != nil) != tc.bad || err != nil && !isFault(err) {
 					t.Errorf("Check: %v", err)
 				}
 			}
@@ -167,4 +202,69 @@ func TestADrivesOwnConfigIsNeverUsed(t *testing.T) {
 	if _, err := os.Stat(ran); err == nil {
 		t.Error("the drive's config was used, and ran a command")
 	}
+}
+
+// git reads what a link leads to, so with the drive's objects somewhere else on
+// this machine it finds nothing wrong.
+func TestObjectsHaveToBeOnTheDrive(t *testing.T) {
+	for _, what := range []string{"objects", "objects/pack"} {
+		m := mirrorOf(t)
+		gitIn(t, m, "repack", "-adq")
+		away := filepath.Join(t.TempDir(), "away")
+		if err := os.Rename(filepath.Join(m, what), away); err != nil {
+			t.Fatal(err)
+		}
+		os.Symlink(away, filepath.Join(m, what))
+		if err := CheckApart(context.Background(), m); !isFault(err) {
+			t.Errorf("%s as a link: %v", what, err)
+		}
+	}
+}
+
+func TestAPipeDoesNotHoldTheCheckUp(t *testing.T) {
+	for _, name := range []string{"config", "HEAD", "packed-refs"} {
+		m := mirrorOf(t)
+		os.Remove(filepath.Join(m, name))
+		if err := exec.Command("mkfifo", filepath.Join(m, name)).Run(); err != nil {
+			t.Skip("no pipes here: ", err)
+		}
+		ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
+		if err := CheckApart(ctx, m); err == nil || ctx.Err() != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		stop()
+	}
+}
+
+// What stops the check from being made says nothing about the mirror.
+func TestAFailureToCheckIsNotDamage(t *testing.T) {
+	check := func(t *testing.T, m string) {
+		t.Helper()
+		if err := CheckApart(context.Background(), m); err == nil || isFault(err) {
+			t.Errorf("%v", err)
+		}
+	}
+	t.Run("nowhere for temporary files", func(t *testing.T) {
+		m := mirrorOf(t)
+		t.Setenv("TMPDIR", filepath.Join(m, "nowhere"))
+		check(t, m)
+	})
+	t.Run("a git too old for the format", func(t *testing.T) {
+		m, fake := mirrorOf(t), t.TempDir()
+		os.WriteFile(filepath.Join(fake, "git"), []byte("#!/bin/sh\necho 'fatal: unknown repository extension found:' >&2\nexit 128\n"), 0o755)
+		t.Setenv("PATH", fake+string(os.PathListSeparator)+os.Getenv("PATH"))
+		check(t, m)
+		if err := Check(context.Background(), m); err == nil || isFault(err) {
+			t.Errorf("Check: %v", err)
+		}
+	})
+	t.Run("a file that may not be read", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("root may read anything")
+		}
+		m := mirrorOf(t)
+		os.Chmod(filepath.Join(m, "HEAD"), 0)
+		check(t, m)
+	})
+	t.Run("no drive", func(t *testing.T) { check(t, filepath.Join(t.TempDir(), "gone")) })
 }

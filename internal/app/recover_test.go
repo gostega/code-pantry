@@ -84,7 +84,8 @@ func TestADamagedMirrorDoesNotReplaceAGoodOne(t *testing.T) {
 			later := time.Now().Add(time.Hour)
 			os.Chtimes(packs[0], later, later)
 		},
-		"HEAD emptied": func(m mirrorPantry) { write(m.t, filepath.Join(m.shelf, "HEAD"), "") },
+		"HEAD emptied":     func(m mirrorPantry) { write(m.t, filepath.Join(m.shelf, "HEAD"), "") },
+		"its refs emptied": func(m mirrorPantry) { write(m.t, filepath.Join(m.shelf, "packed-refs"), "") },
 	} {
 		t.Run(what, func(t *testing.T) {
 			m := newMirrorPantry(t)
@@ -98,9 +99,28 @@ func TestADamagedMirrorDoesNotReplaceAGoodOne(t *testing.T) {
 				t.Errorf("%+v", r)
 			}
 			m.git(m.on, "fsck", "--full")
+			m.git(m.on, "rev-parse", "--verify", "main")
 			m.git(t.TempDir(), "clone", "-q", m.on, "c")
 		})
 	}
+}
+
+// With its refs gone altogether, the pantry's mirror still passes fsck, and the
+// drive's would be old files inside an item that stays.
+func TestAHardMirrorKeepsTheRefsThePantryLost(t *testing.T) {
+	m := newMirrorPantry(t)
+	place(t, m.Pantry)
+	m.git(m.on, "pack-refs", "--all")
+	root := filepath.Dir(filepath.Dir(m.on))
+	fill, hard := target.FillMirror, target.MirrorHard
+	if _, _, err := m.SetTarget(root, TargetChange{Fill: &fill, MirrorPolicy: &hard}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"packed-refs", "refs/heads/main"} {
+		os.Remove(filepath.Join(m.shelf, f))
+	}
+	place(t, m.Pantry)
+	m.git(m.on, "rev-parse", "--verify", "main")
 }
 
 // A branch foo that became foo/bar, and the other way round.
@@ -517,5 +537,69 @@ func TestAMachineWithoutGitDoesNotJudgeAMirror(t *testing.T) {
 	rep, err := m.Verify(context.Background(), VerifyOptions{Deep: true})
 	if err != nil || rep.Checked != 0 || rep.Skipped != 1 || len(rep.Bad) != 0 {
 		t.Errorf("%+v, %v", rep, err)
+	}
+}
+
+// Pulled out in the middle, a drive has nothing on it as far as anyone can tell.
+func TestADriveThatLeavesDuringVerifyIsNotJudged(t *testing.T) {
+	m := newMirrorPantry(t)
+	scanned(t, m.Pantry)
+	place(t, m.Pantry)
+	root := filepath.Dir(filepath.Dir(m.on))
+	cid, _ := m.Store.FindByName("tool")
+	was, _ := m.Store.PresenceAt(cid, "stick")
+	verify := func(leaveAt int, leave func()) VerifyReport {
+		t.Helper()
+		rep, err := m.Verify(context.Background(), VerifyOptions{Deep: true, Progress: func(done, _ int, _ string, _ int64) {
+			if done == leaveAt {
+				leave()
+			}
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	for name, leave := range map[string]func(){
+		"unplugged": func() { os.Rename(root, root+"-away"); os.Mkdir(root, 0o755) },
+		"another drive in its place": func() {
+			os.Rename(root, root+"-away")
+			os.Mkdir(root, 0o755)
+			write(t, target.MarkerPath(root), "id: other\ncid: 01J00000000000000000000000\n")
+		},
+	} {
+		for at := 1; at <= 2; at++ { // whichever of the two copies comes first
+			rep := verify(at, leave)
+			os.RemoveAll(root)
+			os.Rename(root+"-away", root)
+			if len(rep.Bad) != 0 {
+				t.Errorf("%s: %+v", name, rep.Bad)
+			}
+			if rep.OK == 1 && (len(rep.Errors) != 1 || rep.Checked != 1 || rep.Skipped != 1) {
+				t.Errorf("%s: %+v", name, rep)
+			}
+			if now, _ := m.Store.PresenceAt(cid, "stick"); now.VerifyResult.Bad() || now.Path != was.Path {
+				t.Errorf("%s: recorded as %q", name, now.VerifyResult)
+			}
+		}
+	}
+	os.RemoveAll(filepath.Join(root, "source"))
+	if rep := verify(0, nil); len(rep.Bad) != 1 || rep.Bad[0].Result != "missing" {
+		t.Errorf("a drive that is here and has lost it: %+v", rep)
+	}
+}
+
+func TestACheckThatCouldNotBeMadeIsNotRecorded(t *testing.T) {
+	m := newMirrorPantry(t)
+	scanned(t, m.Pantry)
+	place(t, m.Pantry)
+	t.Setenv("TMPDIR", filepath.Join(m.on, "nowhere"))
+	rep, err := m.Verify(context.Background(), VerifyOptions{Deep: true})
+	if err != nil || rep.OK != 1 || len(rep.Bad) != 0 || len(rep.Errors) != 1 || rep.Checked != 1 {
+		t.Errorf("%+v, %v", rep, err)
+	}
+	cid, _ := m.Store.FindByName("tool")
+	if now, _ := m.Store.PresenceAt(cid, "stick"); now.VerifyResult != "" {
+		t.Errorf("recorded as %q", now.VerifyResult)
 	}
 }

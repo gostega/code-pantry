@@ -101,7 +101,7 @@ func cmdVerify(ctx context.Context, p *app.Pantry, deep bool, item string) error
 		switch d.Result {
 		case ledger.VerifyMismatch:
 			if d.Err != nil {
-				fmt.Printf("             git fsck says: %v\n", d.Err)
+				fmt.Printf("             %v\n", d.Err)
 				fmt.Println(mendHint(p, d))
 				break
 			}

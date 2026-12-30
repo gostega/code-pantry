@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -53,4 +54,64 @@ func unescapeMount(s string) string {
 		b.WriteByte(s[i])
 	}
 	return b.String()
+}
+
+// mount is one line of /proc/self/mountinfo.
+type mount struct{ at, source, device string }
+
+func readMounts() []mount {
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return nil
+	}
+	return parseMounts(string(b))
+}
+
+func parseMounts(mountinfo string) []mount {
+	var out []mount
+	for _, line := range strings.Split(mountinfo, "\n") {
+		before, after, ok := strings.Cut(line, " - ")
+		f, g := strings.Fields(before), strings.Fields(after)
+		if ok && len(f) >= 5 && len(g) >= 2 {
+			out = append(out, mount{at: unescapeMount(f[4]), source: unescapeMount(g[1]), device: f[2]})
+		}
+	}
+	return out
+}
+
+// mountOf is the mount a folder is on. Of two at one place, the later one hides
+// the earlier.
+func mountOf(mounts []mount, dir string) (mount, bool) {
+	var best mount
+	found := false
+	for _, m := range mounts {
+		if (m.at == dir || m.at == "/" || hasPrefixDir(dir, m.at)) && len(m.at) >= len(best.at) {
+			best, found = m, true
+		}
+	}
+	return best, found
+}
+
+func realPath(dir string) string {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	return dir
+}
+
+func diskGone(dir string) bool {
+	m, ok := mountOf(readMounts(), realPath(dir))
+	return ok && deviceGone(m, func(p string) bool {
+		_, err := os.Stat(p)
+		return !errors.Is(err, os.ErrNotExist)
+	})
+}
+
+// deviceGone asks two ways. Some mounts name a device that never had a file,
+// like /dev/root, and btrfs gives a number that is not a disk's.
+func deviceGone(m mount, exists func(string) bool) bool {
+	return strings.HasPrefix(m.source, "/dev/") && !exists(m.source) && !exists("/sys/dev/block/"+m.device)
 }
