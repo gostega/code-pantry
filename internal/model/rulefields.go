@@ -17,7 +17,7 @@ func (it Item) Field(name string) (rule.Value, bool) {
 	case "recoverability":
 		return rule.Ranked(string(it.Recoverability), it.Recoverability.Disposability()), true
 	case "bootstrap_role":
-		return rule.Ranked(string(it.BootstrapRole), bootstrapRank(it.BootstrapRole)), true
+		return rule.Ranked(string(it.BootstrapRole), it.BootstrapRole.Rank()), true
 	case "kind":
 		return rule.String(string(it.Kind)), true
 	case "class", "storage_class":
@@ -53,7 +53,8 @@ func (s Sized) Field(name string) (rule.Value, bool) {
 	return s.Item.Field(name)
 }
 
-func bootstrapRank(b BootstrapRole) int {
+// Rank orders roles by how badly a machine needs the item to start at all.
+func (b BootstrapRole) Rank() int {
 	switch b {
 	case Optional:
 		return 0

@@ -28,6 +28,11 @@ type Want struct {
 	Held bool
 	// Online is whether the medium is attached right now.
 	Online bool
+
+	// rank orders the copying: what could never be made again first, then what
+	// a machine needs to start. A medium that fills up, or is pulled out early,
+	// should already hold the things that matter most.
+	rank int
 }
 
 // Extra is something on a medium that its policy does not call for.
@@ -78,6 +83,9 @@ type Plan struct {
 	// Notes are attached media whose policy takes nothing, so that "nothing
 	// to copy" is not read as "this drive is complete".
 	Notes []string
+	// Unseen is attached media that could not be looked at first, by id. Nothing
+	// is written to them, because the plan for them may be wrong.
+	Unseen map[string]error
 }
 
 // Deficits returns the wants that are not yet satisfied on media that are
@@ -90,6 +98,37 @@ func (pl Plan) Deficits() []Want {
 			out = append(out, w)
 		}
 	}
+	return out
+}
+
+// On returns the part of the plan about one medium.
+//
+// Shortfalls are left out: they are about how an item is spread over every
+// medium, and no single one of them is where to fix it.
+func (pl Plan) On(id string) Plan {
+	out := Plan{Problems: pl.Problems}
+	for _, w := range pl.Wants {
+		if w.TargetID == id {
+			out.Wants = append(out.Wants, w)
+		}
+	}
+	for _, e := range pl.Extras {
+		if e.TargetID == id {
+			out.Extras = append(out.Extras, e)
+		}
+	}
+	for _, n := range pl.Notes {
+		if strings.HasPrefix(n, id+" ") {
+			out.Notes = append(out.Notes, n)
+		}
+	}
+	return out
+}
+
+// inCopyOrder is the order items are written to a medium in.
+func inCopyOrder(wants []Want) []Want {
+	out := append([]Want(nil), wants...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].rank > out[j].rank })
 	return out
 }
 
@@ -219,6 +258,7 @@ func (p *Pantry) Plan() (Plan, error) {
 				CID: cid, Item: it.Name, TargetID: id, RelPath: it.RelPath(),
 				SizeBytes: row.Size(), Reason: reason, Held: has,
 				Online: onlineOf(views, id),
+				rank:   it.Recoverability.Disposability()*10 + it.BootstrapRole.Rank(),
 			})
 		}
 

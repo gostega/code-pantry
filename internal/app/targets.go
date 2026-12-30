@@ -69,6 +69,12 @@ func (p *Pantry) Targets() ([]TargetView, error) {
 		if t.Root != "" {
 			m, err := target.Read(t.Root)
 			switch {
+			case err == nil && m.ID == t.ID && m.CID != t.CID && t.ID != p.LocalTargetID:
+				// The cid is the identity (ADR-0008); an id is only a name, and
+				// somebody else's drive can be called fieldkit1 too. What the
+				// ledger says about ours is not true of this one. The pantry's own
+				// row is older than its marker and may have another cid.
+				v.Err = fmt.Errorf("%s holds a different medium that is also called %q", t.Root, m.ID)
 			case err == nil && m.ID == t.ID:
 				v.Marker = &m
 			case err == nil:

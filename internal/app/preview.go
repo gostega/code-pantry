@@ -86,8 +86,9 @@ func (p *Pantry) PreviewAttach(targetID string) (Preview, error) {
 		}
 	}
 
-	// Fit is judged against measured free space. Removals count as room only
-	// under an armed hard mirror, because only there do they actually happen.
+	// Fit is judged against measured free space, in the order place copies in.
+	// Removals do not count as room: nothing carries them out yet, so counting
+	// them would promise copies that place then has no space for.
 	free := int64(-1)
 	if cap, f, err := fsSpace(view.Marker.Root); err == nil && cap > 0 {
 		free = f
@@ -98,14 +99,9 @@ func (p *Pantry) PreviewAttach(targetID string) (Preview, error) {
 	if free >= 0 {
 		pv.FreeBefore = free
 		room = free - pv.ReserveBytes
-		if view.Marker.Armed() {
-			for _, r := range pv.Removals {
-				room += r.SizeBytes
-			}
-		}
 	}
 
-	for _, w := range pl.Wants {
+	for _, w := range inCopyOrder(pl.Wants) {
 		if w.TargetID != targetID {
 			continue
 		}

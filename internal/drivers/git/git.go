@@ -7,6 +7,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -88,6 +89,41 @@ func isMirror(dest string) bool {
 	return true
 }
 
+// ErrNoGit is a machine with no git on it, where a mirror cannot be checked.
+var ErrNoGit = errors.New("git is not installed")
+
+// Check reads a whole mirror and reports whether it is sound: every pack and
+// object says what its name says, and everything the refs lead to is there. It
+// is for the pantry's own mirrors, and never run on somebody's stick, whose
+// config could name a program for git to start.
+//
+// Complaints about how an old commit was written are not damage. Plenty of real
+// projects have them, and git counts them as errors all the same.
+func Check(ctx context.Context, dir string) error {
+	if _, err := exec.LookPath("git"); err != nil {
+		return ErrNoGit
+	}
+	out, err := run(ctx, dir, "git", "--git-dir=.", "fsck", "--full", "--no-dangling", "--no-progress")
+	var exit *exec.ExitError
+	if err == nil || !errors.As(err, &exit) {
+		return err
+	}
+	style := false
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "error in "):
+			style = true
+		case strings.HasPrefix(line, "warning in "), strings.HasPrefix(line, "notice: "), line == "":
+		default:
+			return errors.New(line)
+		}
+	}
+	if style && exit.ExitCode() == 1 {
+		return nil
+	}
+	return err
+}
+
 // headRefs returns a cheap fingerprint of every ref, used to tell "updated"
 // from "unchanged" without parsing the fetch output.
 func headRefs(ctx context.Context, dir string) string {
@@ -106,6 +142,7 @@ func run(ctx context.Context, dir string, name string, args ...string) (string, 
 	// Never let git stop to ask for credentials: an unattended sync that blocks
 	// on a password prompt looks identical to a hang.
 	cmd.Env = append(os.Environ(),
+		"LC_ALL=C", // Check reads what git says
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_ASKPASS=",
 		"GCM_INTERACTIVE=never",

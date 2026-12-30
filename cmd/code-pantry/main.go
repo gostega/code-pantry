@@ -54,9 +54,10 @@ Commands:
   forget       remove an item the inventory no longer lists from the ledger,
                with its recorded copies; never touches any bytes
   export       write the self-contained static index
-  place        what would be copied to each medium, and why — a plan only:
-               nothing copies items onto a medium yet. With -paths -id <medium>,
-               just the paths, for rsync --files-from (see README)
+  place        copy onto each attached medium what its policy calls for, and
+               check every file by reading it back. Removes nothing. -id <medium>
+               does one medium; -dry-run shows what would be copied, and why;
+               -paths -id <medium> prints just the paths, for rsync --files-from
   verify       re-read what is on the shelf and check it against the ledger
   replicate    write the ledger snapshot onto attached media (the catalogue,
                not the items)
@@ -68,7 +69,7 @@ Flags:
   -pantry      which configured pantry to work against
   -base        pantry root, overriding settings
   -item        limit sync to one item
-  -id          target id, for target add, init and place -paths
+  -id          target id, for target add, init and place
   -label       human label for a medium
   -mode        auto | prompt | manual | report | frozen
   -fill        policy | top-up | mirror
@@ -83,7 +84,7 @@ Flags:
   -location    where it normally lives, so copies can be spread across places
   -yes         skip the confirmation for target add, target set and forget
   -paths       with place -id: print only that medium's planned paths
-  -dry-run     print the plan and change nothing
+  -dry-run     with place: print the plan and change no medium
   -deep        with verify: check everything, ignoring tiers and the hash limit
 
 A medium with no .code-pantry-target marker is never written to. That is the
@@ -127,12 +128,18 @@ func run() error {
 		capacity  = flag.String("capacity", "", "capacity hint, e.g. 128G")
 		reserve   = flag.String("reserve", "", "keep this much free, e.g. 8G")
 		assumeYes = flag.Bool("yes", false, "skip the confirmation for target add, target set and forget")
-		dryRun    = flag.Bool("dry-run", false, "print the plan and change nothing")
+		dryRun    = flag.Bool("dry-run", false, "with place: print the plan and change no medium")
 		paths     = flag.Bool("paths", false, "with place and -id: print only the planned paths for that medium")
 		deep      = flag.Bool("deep", false, "verify everything, ignoring the tier schedule and hash limit")
 	)
-	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
-	flag.Parse()
+	// A mistyped flag gets one line, not the whole usage text with the reason
+	// scrolled off the top of it. The usage is printed only when asked for.
+	flag.CommandLine.Init("code-pantry", flag.ContinueOnError)
+	flag.CommandLine.Usage = func() {}
+	flag.CommandLine.SetOutput(io.Discard)
+	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
+		return flagError(err)
+	}
 
 	// Go's flag package stops parsing at the first non-flag word, so
 	// `target add -id x /media/DRIVE` would hand `-id` to the subcommand as a
@@ -141,7 +148,7 @@ func run() error {
 	// that every flag has to come first.
 	words, err := parseInterleaved()
 	if err != nil {
-		return err
+		return flagError(err)
 	}
 	arg := func(i int) string {
 		if i < len(words) {
@@ -158,7 +165,7 @@ func run() error {
 
 	cmd := arg(0)
 	if cmd == "help" {
-		flag.Usage()
+		printUsage()
 		return nil
 	}
 	if cmd == "version" {
@@ -251,7 +258,7 @@ func run() error {
 	case "devices":
 		return cmdDevices(p)
 	case "place":
-		return cmdPlace(p, *dryRun, *paths, *targetID)
+		return cmdPlace(ctx, p, *dryRun, *paths, *targetID)
 	case "replicate":
 		return cmdReplicate(p)
 	case "forget":
@@ -284,9 +291,21 @@ func run() error {
 			return fmt.Errorf("unknown target subcommand %q — try add, set or show", arg(1))
 		}
 	default:
-		flag.Usage()
+		printUsage()
 		return fmt.Errorf("unknown command %q", cmd)
 	}
+}
+
+func printUsage() { fmt.Fprint(os.Stderr, usage) }
+
+// flagError turns what the flag package says into something short. Asking for
+// help is not an error, and gets the help.
+func flagError(err error) error {
+	if errors.Is(err, flag.ErrHelp) {
+		printUsage()
+		return nil
+	}
+	return fmt.Errorf("%w — see code-pantry -h", err)
 }
 
 // reportRootNotes says when the inventory pins roots that are not being used.

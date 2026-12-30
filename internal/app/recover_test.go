@@ -1,0 +1,394 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gostega/code-pantry/internal/target"
+)
+
+// mirrorPantry is a pantry with one git mirror, and git to change it with.
+type mirrorPantry struct {
+	*Pantry
+	t               *testing.T
+	work, shelf, on string // upstream, the pantry's mirror, the stick's
+}
+
+func (m mirrorPantry) git(dir string, args ...string) string {
+	m.t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		m.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (m mirrorPantry) sync() {
+	m.t.Helper()
+	for _, r := range m.Sync(context.Background(), "").Results {
+		if r.Err != nil {
+			m.t.Fatal(r.Err)
+		}
+	}
+}
+
+func newMirrorPantry(t *testing.T) mirrorPantry {
+	t.Helper()
+	base := t.TempDir()
+	m := mirrorPantry{t: t, work: t.TempDir(), shelf: filepath.Join(base, "source", "tool.git")}
+	m.git(m.work, "init", "-q", "-b", "main")
+	write(t, filepath.Join(m.work, "a.txt"), strings.Repeat("some text that packs\n", 200))
+	m.git(m.work, "add", "-A")
+	m.git(m.work, "commit", "-qm", "one")
+	inv := filepath.Join(base, "inv.yaml")
+	write(t, inv, "repos:\n  - name: tool\n    kind: source\n    driver: git\n    labels: [src]\n    source:\n      url: "+m.work+"\n")
+	p, err := Open(Options{Base: base, InventoryPath: inv, ConfigPath: isolatedConfig(t), CreateDirs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	m.Pantry = p
+	p.Init()
+	p.Reconcile()
+	m.sync()
+	m.on = filepath.Join(addMedium(t, p, "stick", AddTargetOptions{Labels: []string{"src"}}), "source", "tool.git")
+	return m
+}
+
+// The pantry's mirror rots. The stick has a good one, which may by then be the
+// only one there is.
+func TestADamagedMirrorDoesNotReplaceAGoodOne(t *testing.T) {
+	for what, damage := range map[string]func(m mirrorPantry){
+		"a pack cut short": func(m mirrorPantry) {
+			packs, _ := filepath.Glob(filepath.Join(m.shelf, "objects", "pack", "*.pack"))
+			b := read(m.t, packs[0])
+			os.Chmod(packs[0], 0o644)
+			write(m.t, packs[0], b[:len(b)-30])
+		},
+		"bytes changed in a pack": func(m mirrorPantry) {
+			packs, _ := filepath.Glob(filepath.Join(m.shelf, "objects", "pack", "*.pack"))
+			b := []byte(read(m.t, packs[0]))
+			b[len(b)/2] ^= 0xff
+			os.Chmod(packs[0], 0o644)
+			write(m.t, packs[0], string(b))
+			later := time.Now().Add(time.Hour)
+			os.Chtimes(packs[0], later, later)
+		},
+		"HEAD emptied": func(m mirrorPantry) { write(m.t, filepath.Join(m.shelf, "HEAD"), "") },
+	} {
+		t.Run(what, func(t *testing.T) {
+			m := newMirrorPantry(t)
+			m.git(m.shelf, "repack", "-adq")
+			if r := resultFor(t, place(t, m.Pantry), "tool"); r.Action != "copied" {
+				t.Fatalf("%+v", r)
+			}
+			damage(m)
+			r := resultFor(t, place(t, m.Pantry), "tool")
+			if r.Action != "failed" || !strings.Contains(r.Err.Error(), "pantry's own mirror") {
+				t.Errorf("%+v", r)
+			}
+			m.git(m.on, "fsck", "--full")
+			m.git(t.TempDir(), "clone", "-q", m.on, "c")
+		})
+	}
+}
+
+// A branch foo that became foo/bar, and the other way round.
+func TestABranchThatBecameAFolderDoesNotStopAMirror(t *testing.T) {
+	m := newMirrorPantry(t)
+	m.git(m.work, "branch", "foo")
+	m.git(m.work, "branch", "a/b")
+	m.sync()
+	place(t, m.Pantry)
+
+	m.git(m.work, "branch", "-D", "foo", "a/b")
+	m.git(m.work, "branch", "foo/bar")
+	m.git(m.work, "branch", "a")
+	m.git(m.work, "commit", "-q", "--allow-empty", "-m", "two")
+	m.sync()
+	if r := resultFor(t, place(t, m.Pantry), "tool"); r.Action != "updated" {
+		t.Fatalf("%+v", r)
+	}
+	for _, ref := range []string{"main", "foo/bar", "a"} {
+		if got, want := m.git(m.on, "rev-parse", "refs/heads/"+ref), m.git(m.work, "rev-parse", "refs/heads/"+ref); got != want {
+			t.Errorf("%s is at %s, want %s", ref, got, want)
+		}
+	}
+	m.git(m.on, "fsck", "--full")
+	if kept, _ := os.ReadDir(filepath.Join(m.on, "old-refs")); len(kept) != 2 {
+		t.Errorf("what was in the way should have been moved aside and kept: %v", kept)
+	}
+	if r := resultFor(t, place(t, m.Pantry), "tool"); r.Action != "held" {
+		t.Errorf("and then it is done: %+v", r)
+	}
+}
+
+func TestWhatAnEarlierRunLeftHalfWritten(t *testing.T) {
+	p, _ := placePantry(t)
+	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
+	place(t, p)
+	inside := filepath.Join(dir, "critical-assets", "proxmox-iso", "old-1.0.iso.code-pantry.part")
+	orphan := filepath.Join(dir, "assets", "crews", "gone.code-pantry.part", "gone.iso")
+	write(t, inside, "half")
+	write(t, orphan, "half of something else")
+	// Somebody's own, by the names a browser would give them.
+	own := []string{
+		filepath.Join(dir, "critical-assets", "proxmox-iso", "holiday.txt.part"),
+		filepath.Join(dir, "assets", "personal.part", "only-copy.txt"),
+	}
+	for _, f := range own {
+		write(t, f, "mine")
+	}
+
+	rep := place(t, p)
+	if _, err := os.Stat(inside); err == nil {
+		t.Error("half a file is still inside an item")
+	}
+	read(t, orphan)
+	for _, f := range own {
+		read(t, f)
+	}
+	if l := rep.Leftovers; len(l) != 1 || l[0].Path != "assets/crews/gone.code-pantry.part" || l[0].Bytes != 22 {
+		t.Errorf("%+v", l)
+	}
+	if rep.Count("held") != 3 {
+		t.Errorf("%+v", rep.Results)
+	}
+}
+
+func TestAnItemThatChangedItsGroupIsMoved(t *testing.T) {
+	p, base := placePantry(t)
+	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
+	place(t, p)
+	p.Close()
+
+	inv := filepath.Join(base, "inv.yaml")
+	write(t, inv, strings.Replace(read(t, inv), "  - name: cheap-tarball\n", "  - name: cheap-tarball\n    group: crews\n", 1))
+	p, err := Open(Options{Base: base, InventoryPath: inv, ConfigPath: isolatedConfig(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.Reconcile()
+
+	pl, err := p.PlacePlan("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if re, err := p.Rehearse(pl); err != nil || len(re.Updates) != 1 || re.Updates[0].SizeBytes != 0 {
+		t.Errorf("the dry run should list it, with nothing to write: %+v %v", re.Updates, err)
+	}
+	r := resultFor(t, place(t, p), "cheap-tarball")
+	if r.Action != "updated" || r.Bytes != 0 || !strings.Contains(r.Note, "moved from assets/cheap-tarball") {
+		t.Errorf("%+v", r)
+	}
+	read(t, filepath.Join(dir, "assets", "crews", "cheap-tarball", "blob"))
+	if _, err := os.Stat(filepath.Join(dir, "assets", "cheap-tarball")); err == nil {
+		t.Error("the first copy is still there, and nothing knows about it")
+	}
+	cid, _ := p.Store.FindByName("cheap-tarball")
+	if rec, _ := p.Store.PresenceAt(cid, "stick"); rec.Path != "assets/crews/cheap-tarball" || rec.SHA256 == "" {
+		t.Errorf("%+v", rec)
+	}
+	if r := resultFor(t, place(t, p), "cheap-tarball"); r.Action != "held" || r.Note != "" {
+		t.Errorf("%+v", r)
+	}
+}
+
+// A drive hands out whole blocks, so small files take far more than their sizes.
+func TestRoomIsCountedInBlocks(t *testing.T) {
+	c := &copier{block: 128 << 10}
+	files := []shelfFile{{size: 2000}, {size: 0}, {size: 128 << 10}, {size: 128<<10 + 1}}
+	if got := c.spaceFor(files, 2) / (128 << 10); got != 1+0+1+2+2 {
+		t.Errorf("%d blocks", got)
+	}
+}
+
+func TestAMarkerThatStartsClaimingToBeThePantryStopsTheCopy(t *testing.T) {
+	p, _ := placePantry(t)
+	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
+	views, err := p.Targets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl, err := p.PlacePlan("stick")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := target.Read(dir)
+	m.Role = target.RolePantry
+	os.Remove(target.MarkerPath(dir))
+	if err := target.Write(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range views {
+		if v.ID != "stick" {
+			continue
+		}
+		var rep PlaceReport
+		if note := p.placeOn(context.Background(), v, pl.Wants, PlaceOptions{}, &rep); note == nil || !note.Err || len(rep.Results) != 0 {
+			t.Errorf("%+v %+v", note, rep.Results)
+		}
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Errorf("written to: %v", left)
+	}
+}
+
+func TestTheCommandToCopyByHandCanBePasted(t *testing.T) {
+	p, base := placePantry(t)
+	dir := filepath.Join(t.TempDir(), "MY STICK")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.AddTarget(dir, AddTargetOptions{ID: "by-hand", Where: everything, Mode: target.ModeReport}); err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+	cmd := exec.Command(buildBinary(t), "-base", base, "-inventory", filepath.Join(base, "inv.yaml"), "place")
+	cmd.Env = append(os.Environ(), "XDG_CONFIG_HOME="+t.TempDir())
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), " '"+dir+"/'\n") {
+		t.Errorf("the drive's path should be one word: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), "Nothing to copy") {
+		t.Errorf("there is something to copy, by hand:\n%s", out)
+	}
+}
+
+// Refs are moved out of the way before the new ones are written. If that then
+// fails, the mirror has to be what it was.
+func TestAFailedUpdatePutsRefsBack(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write anywhere")
+	}
+	m := newMirrorPantry(t)
+	m.git(m.work, "branch", "foo")
+	m.sync()
+	place(t, m.Pantry)
+	before := m.git(m.on, "show-ref")
+
+	m.git(m.work, "branch", "-D", "foo")
+	m.git(m.work, "branch", "foo/bar")
+	write(t, filepath.Join(m.work, "b.txt"), "more")
+	m.git(m.work, "add", "-A")
+	m.git(m.work, "commit", "-qm", "two")
+	m.sync()
+	objects := filepath.Join(m.on, "objects")
+	var shut []string
+	filepath.WalkDir(objects, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			shut = append(shut, p)
+		}
+		return nil
+	})
+	for _, d := range shut {
+		os.Chmod(d, 0o555)
+	}
+	r := resultFor(t, place(t, m.Pantry), "tool")
+	for _, d := range shut {
+		os.Chmod(d, 0o755)
+	}
+	if r.Action != "failed" {
+		t.Fatalf("the test needs the copy to fail: %+v", r)
+	}
+	if after := m.git(m.on, "show-ref"); after != before {
+		t.Errorf("the mirror was\n%s\nand is now\n%s", before, after)
+	}
+	if _, err := os.Stat(filepath.Join(m.on, "old-refs")); err == nil {
+		t.Error("an empty old-refs was left")
+	}
+	if r := resultFor(t, place(t, m.Pantry), "tool"); r.Action != "updated" {
+		t.Errorf("and then it can be updated: %+v", r)
+	}
+}
+
+// The same, when it is the last step that fails: a new file that has been written
+// and cannot be given its name.
+func TestAFailedRenamePutsRefsBack(t *testing.T) {
+	m := newMirrorPantry(t)
+	m.git(m.work, "branch", "foo")
+	m.sync()
+	place(t, m.Pantry)
+	before := m.git(m.on, "show-ref")
+	m.git(m.work, "branch", "-D", "foo")
+	m.git(m.work, "branch", "foo/bar")
+	write(t, filepath.Join(m.work, "b.txt"), "more")
+	m.git(m.work, "add", "-A")
+	m.git(m.work, "commit", "-qm", "two")
+	m.sync()
+
+	var blocked string
+	rep, err := m.Place(context.Background(), PlaceOptions{Progress: func(PlaceProgress) {
+		filepath.WalkDir(filepath.Join(m.on, "objects"), func(p string, d os.DirEntry, err error) error {
+			if err == nil && blocked == "" && strings.HasSuffix(p, staging) {
+				blocked = strings.TrimSuffix(p, staging)
+				os.MkdirAll(filepath.Join(blocked, "in the way"), 0o755)
+			}
+			return nil
+		})
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := resultFor(t, rep, "tool"); r.Action != "failed" || blocked == "" {
+		t.Fatalf("the test needs a rename to fail: %+v, blocked %q", r, blocked)
+	}
+	os.RemoveAll(blocked)
+	if after := m.git(m.on, "show-ref"); after != before {
+		t.Errorf("the mirror was\n%s\nand is now\n%s", before, after)
+	}
+	if r := resultFor(t, place(t, m.Pantry), "tool"); r.Action != "updated" {
+		t.Errorf("and then it can be updated: %+v", r)
+	}
+	m.git(m.on, "fsck", "--full")
+}
+
+// A medium that will not flush is not one to believe, or to write to.
+func TestAMediumThatCannotBeFlushedIsLeftAlone(t *testing.T) {
+	p, base := placePantry(t)
+	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
+	// There by its name, and perhaps only in memory.
+	write(t, filepath.Join(dir, "critical-assets", "proxmox-iso", "blob"), read(t, filepath.Join(base, "critical-assets", "proxmox-iso", "blob")))
+	real := flushMedium
+	flushMedium = func(string) error { return errors.New("input/output error") }
+	defer func() { flushMedium = real }()
+
+	pl, err := p.PlacePlan("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re, err := p.Rehearse(pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := place(t, p)
+	for what, notes := range map[string][]MediumNote{"dry run": re.Untouched, "place": rep.Untouched} {
+		if len(notes) != 1 || !notes[0].Err || !strings.Contains(notes[0].Why, "input/output error") {
+			t.Errorf("%s: %+v", what, notes)
+		}
+	}
+	if len(rep.Results) != 0 {
+		t.Errorf("copied anyway: %+v", rep.Results)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "assets")); err == nil {
+		t.Error("something was written")
+	}
+	if on, _ := p.Store.PresenceOn("stick"); len(on) != 0 {
+		t.Errorf("something was recorded: %+v", on)
+	}
+	flushMedium = real
+	if rep := place(t, p); rep.Count("copied") == 0 || len(rep.Untouched) != 0 {
+		t.Errorf("once it flushes: %+v", rep)
+	}
+}

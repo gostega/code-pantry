@@ -105,6 +105,35 @@ the ledger beside the content so that whoever is *holding the disk* can read wha
 is on it with no binary and no other machine; a relocated ledger makes the disk
 mute, and mute on the day of an outage is the failure the tool exists to avoid.
 
+## Copying onto a medium
+
+`place` is `internal/app/carry.go` (which items, which media) over
+`internal/app/copy.go` (one item, one medium). What is not obvious from reading
+it:
+
+- **Writes go through an `os.Root` opened on the medium.** A link on a stick
+  cannot lead a write elsewhere, and if the drive is pulled out the writes fail
+  rather than landing in the empty mountpoint on the system disk.
+  The catalogue goes the same way. Temporary files are always new ones: opening
+  whatever already has that name would follow a link.
+- **The kernel's cached copy is dropped before reading back.** Without that, the
+  read-back compares memory with memory and passes on a stick that kept nothing.
+- **A git mirror is not just its files.** Its empty `refs/` has to be copied or
+  git does not see a repository. And when the pantry's copy packs its refs, the
+  loose ref left on the medium outranks the packed one, so the copy would show an
+  old commit while holding the new one. `place` rewrites the leftover ref. It runs
+  no git command on the medium, because a repository's own config can name
+  programs for git to run, and a stick has been in other people's machines.
+- **Small files are written sixteen at a time.** Desktops mount FAT with `flush`,
+  which costs a tenth of a second for every file closed. Measured on a mirror of
+  928 files: over 80 seconds one at a time, 7 seconds sixteen at a time.
+- **Size and date decide what to look at, content decides what to do.** A file
+  whose date differs is read on both sides, so a hand copy is recognised rather
+  than written again.
+- **Nothing is removed,** including on an armed hard mirror. The plan only knows
+  about extras the ledger has recorded, so a file put on the drive by hand would
+  be deleted without ever having been shown. Walking the medium comes first.
+
 ## Installing, and why the pantry holds its own reader
 
 `make install` puts the stamped binary in `~/.local/bin` (override with `PREFIX`

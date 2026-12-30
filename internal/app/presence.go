@@ -10,6 +10,7 @@ import (
 	"github.com/gostega/code-pantry/internal/digest"
 	"github.com/gostega/code-pantry/internal/ledger"
 	"github.com/gostega/code-pantry/internal/model"
+	"github.com/gostega/code-pantry/internal/target"
 )
 
 // SweepResult is what one pass over the attached media learned.
@@ -22,6 +23,9 @@ type SweepResult struct {
 	// Confirmed and Forgotten count presence rows written and removed.
 	Confirmed, Forgotten int
 	Errors               []error
+	// Unseen is attached media that could not be looked at, by id. What the
+	// ledger has for them may be out of date.
+	Unseen map[string]error
 	// Media is one line per checked medium: how many inventoried items were
 	// found on it, and where it looked. A medium with copies in the wrong
 	// place must not read the same as a medium that is simply empty.
@@ -44,7 +48,10 @@ type MediumSweep struct {
 // left exactly as it was, with the date it was last seen, because a drive in a
 // drawer still holds what it held. The only thing that clears a copy is looking
 // at the medium it is on and not finding it.
-func (p *Pantry) Sweep() (SweepResult, error) {
+func (p *Pantry) Sweep() (SweepResult, error) { return p.sweep("") }
+
+// sweep is Sweep, limited to one medium when only names it.
+func (p *Pantry) sweep(only string) (SweepResult, error) {
 	var out SweepResult
 
 	views, err := p.Targets()
@@ -54,6 +61,9 @@ func (p *Pantry) Sweep() (SweepResult, error) {
 	items := p.Inventory.Items()
 
 	for _, v := range views {
+		if only != "" && v.ID != only {
+			continue
+		}
 		if v.ID == p.LocalTargetID {
 			// The pantry itself is covered by Scan, which also does discovery.
 			continue
@@ -63,7 +73,21 @@ func (p *Pantry) Sweep() (SweepResult, error) {
 				v.ID, lastSeen(v)))
 			continue
 		}
-		n, forgotten, errs := p.sweepOne(v.Marker.Root, v.ID, items)
+		// What an earlier run renamed and could not flush looks finished from
+		// here, and might not survive the drive being pulled out. It is not
+		// recorded until it would.
+		if v.Marker.Writable() {
+			if err := flushMedium(v.Marker.Root); err != nil {
+				err = fmt.Errorf("%s could not be flushed, so nothing about it was recorded: %w", v.ID, err)
+				out.Errors = append(out.Errors, err)
+				if out.Unseen == nil {
+					out.Unseen = map[string]error{}
+				}
+				out.Unseen[v.ID] = err
+				continue
+			}
+		}
+		n, forgotten, errs := p.sweepOne(*v.Marker, items)
 		out.Media = append(out.Media, MediumSweep{ID: v.ID, Root: v.Marker.Root, Found: n, Looked: looked(p, v.ID, items)})
 		out.Checked = append(out.Checked, v.ID)
 		out.Confirmed += n
@@ -109,7 +133,8 @@ func lastSeen(v TargetView) string {
 // drive on every run is a cost nobody asked for. What this answers is narrower
 // and is the question the ledger needs: of the things we think are here, which
 // actually are?
-func (p *Pantry) sweepOne(root, targetID string, items []model.Item) (int, int, []error) {
+func (p *Pantry) sweepOne(medium target.Marker, items []model.Item) (int, int, []error) {
+	root, targetID := medium.Root, medium.ID
 	var errs []error
 	confirmed, forgotten := 0, 0
 
@@ -182,6 +207,13 @@ func (p *Pantry) sweepOne(root, targetID string, items []model.Item) (int, int, 
 			// The medium is in front of us and the bytes are not on it. This
 			// is the one case that clears a copy.
 			if _, had := sizes[cid]; had {
+				// ...unless it has just been unplugged, and this is the empty
+				// folder it was mounted on. Asked again for each one, because it
+				// can happen at any point, and once is enough to stop.
+				if m, err := target.Read(root); err != nil || m.CID != medium.CID {
+					return confirmed, forgotten, append(errs, fmt.Errorf(
+						"%s went away while it was being looked at. What the ledger had for it is kept", targetID))
+				}
 				if err := p.Store.ForgetPresence(cid, targetID); err != nil {
 					errs = append(errs, err)
 					continue

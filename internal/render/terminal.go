@@ -411,7 +411,7 @@ func Plan(w io.Writer, wants []PlanRow, extras []PlanExtra, short []PlanShortfal
 			fmt.Fprintf(w, "      %s\n", r.RelPath)
 		}
 		fmt.Fprintf(w, "\n  %s in total. Each path is from the pantry base, and goes at the same\n", Bytes(total))
-		fmt.Fprintln(w, "  path from the medium's root; `place -paths -id <medium>` lists them for rsync.")
+		fmt.Fprintln(w, "  path from the medium's root.")
 	}
 
 	if len(waiting) > 0 {
@@ -442,6 +442,7 @@ func Plan(w io.Writer, wants []PlanRow, extras []PlanExtra, short []PlanShortfal
 			fmt.Fprintln(w, "  These media are armed as hard mirrors. On attach they delete anything")
 			fmt.Fprintln(w, "  policy does not call for, with no confirmation — that is what arming")
 			fmt.Fprintln(w, "  them meant. Change it in the medium's own .code-pantry-target.")
+			fmt.Fprintln(w, "  This build does not carry removals out yet: `place` only copies.")
 			fmt.Fprintln(w)
 			for _, e := range removing {
 				total += e.SizeBytes
@@ -472,7 +473,7 @@ func Plan(w io.Writer, wants []PlanRow, extras []PlanExtra, short []PlanShortfal
 
 	if dryRun {
 		fmt.Fprintln(w)
-		fmt.Fprintln(w, "Dry run. Nothing was copied, nothing was removed, nothing was written.")
+		fmt.Fprintln(w, "Dry run. No medium was changed.")
 	}
 }
 

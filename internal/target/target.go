@@ -440,10 +440,22 @@ func MarkerPath(root string) string { return filepath.Join(root, MarkerName) }
 // corrupt one: "this is not a target" and "this is a target and something is
 // wrong with it" want very different responses.
 func Read(root string) (Marker, error) {
-	var m Marker
 	b, err := os.ReadFile(MarkerPath(root))
+	return parse(b, err, root)
+}
+
+// ReadIn is Read through a medium that has already been opened. What it says
+// holds for everything done through r: a path can come to mean another disk, or
+// the empty folder one was mounted on, and an open root cannot.
+func ReadIn(r *os.Root) (Marker, error) {
+	b, err := r.ReadFile(MarkerName)
+	return parse(b, err, r.Name())
+}
+
+func parse(b []byte, err error, root string) (Marker, error) {
+	var m Marker
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return m, ErrNoMarker
 		}
 		return m, err
@@ -471,6 +483,16 @@ func Read(root string) (Marker, error) {
 // how that guarantee gets spent on a busy afternoon.
 func Require(root string) (Marker, error) {
 	m, err := Read(root)
+	return writable(m, err, root)
+}
+
+// RequireIn is Require for a medium that has already been opened.
+func RequireIn(r *os.Root) (Marker, error) {
+	m, err := ReadIn(r)
+	return writable(m, err, r.Name())
+}
+
+func writable(m Marker, err error, root string) (Marker, error) {
 	if err != nil {
 		if errors.Is(err, ErrNoMarker) {
 			return m, fmt.Errorf("refusing to write to %s: %w.\n"+
