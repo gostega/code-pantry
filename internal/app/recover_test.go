@@ -185,7 +185,7 @@ func TestAnItemThatChangedItsGroupIsMoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if re, err := p.Rehearse(pl); err != nil || len(re.Updates) != 1 || re.Updates[0].SizeBytes != 0 {
+	if re, err := p.Rehearse(context.Background(), pl); err != nil || len(re.Updates) != 1 || re.Updates[0].SizeBytes != 0 {
 		t.Errorf("the dry run should list it, with nothing to write: %+v %v", re.Updates, err)
 	}
 	r := resultFor(t, place(t, p), "cheap-tarball")
@@ -236,7 +236,7 @@ func TestAMarkerThatStartsClaimingToBeThePantryStopsTheCopy(t *testing.T) {
 			continue
 		}
 		var rep PlaceReport
-		if note := p.placeOn(context.Background(), v, pl.Wants, PlaceOptions{}, &rep); note == nil || !note.Err || len(rep.Results) != 0 {
+		if note := p.fill(context.Background(), v, pl.Wants, PlaceOptions{}, &rep); note == nil || !note.Err || len(rep.Results) != 0 {
 			t.Errorf("%+v %+v", note, rep.Results)
 		}
 	}
@@ -357,7 +357,8 @@ func TestAFailedRenamePutsRefsBack(t *testing.T) {
 // A medium that will not flush is not one to believe, or to write to.
 func TestAMediumThatCannotBeFlushedIsLeftAlone(t *testing.T) {
 	p, base := placePantry(t)
-	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything})
+	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything, Fill: target.FillMirror, MirrorPolicy: target.MirrorHard})
+	write(t, filepath.Join(dir, "holiday.txt"), "sun")
 	// There by its name, and perhaps only in memory.
 	write(t, filepath.Join(dir, "critical-assets", "proxmox-iso", "blob"), read(t, filepath.Join(base, "critical-assets", "proxmox-iso", "blob")))
 	real := flushMedium
@@ -368,7 +369,7 @@ func TestAMediumThatCannotBeFlushedIsLeftAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	re, err := p.Rehearse(pl)
+	re, err := p.Rehearse(context.Background(), pl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,8 +388,41 @@ func TestAMediumThatCannotBeFlushedIsLeftAlone(t *testing.T) {
 	if on, _ := p.Store.PresenceOn("stick"); len(on) != 0 {
 		t.Errorf("something was recorded: %+v", on)
 	}
+	read(t, filepath.Join(dir, "holiday.txt")) // it is armed, and nothing is removed either
+	if len(re.Remove) != 0 {
+		t.Errorf("the dry run would remove %+v", re.Remove)
+	}
 	flushMedium = real
 	if rep := place(t, p); rep.Count("copied") == 0 || len(rep.Untouched) != 0 {
 		t.Errorf("once it flushes: %+v", rep)
 	}
+}
+
+// On a mirror, what is in the wrong place would otherwise be an extra: removed,
+// and copied all over again.
+func TestAMirrorMovesAnItemRatherThanRemovingIt(t *testing.T) {
+	p, base := placePantry(t)
+	dir := addMedium(t, p, "stick", AddTargetOptions{Where: everything, Fill: target.FillMirror, MirrorPolicy: target.MirrorHard})
+	place(t, p)
+	p.Close()
+	inv := filepath.Join(base, "inv.yaml")
+	write(t, inv, strings.Replace(read(t, inv), "  - name: cheap-tarball\n", "  - name: cheap-tarball\n    group: crews\n", 1))
+	p, err := Open(Options{Base: base, InventoryPath: inv, ConfigPath: isolatedConfig(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.Reconcile()
+	pl, err := p.PlacePlan("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if re, err := p.Rehearse(context.Background(), pl); err != nil || len(re.Remove) != 0 || len(re.Updates) != 1 {
+		t.Errorf("the dry run would remove %+v and update %+v, %v", re.Remove, re.Updates, err)
+	}
+	rep := place(t, p)
+	if r := resultFor(t, rep, "cheap-tarball"); r.Action != "updated" || r.Bytes != 0 || rep.Count("removed") != 0 {
+		t.Errorf("%+v", rep.Results)
+	}
+	read(t, filepath.Join(dir, "assets", "crews", "cheap-tarball", "blob"))
 }

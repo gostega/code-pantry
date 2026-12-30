@@ -38,8 +38,9 @@ type Want struct {
 // Extra is something on a medium that its policy does not call for.
 //
 // What happens to it is the mirror policy's business: soft flags it, hard
-// removes it, and every other fill leaves it alone. Nothing here removes
-// anything.
+// removes it, and every other fill leaves it alone. Plan lists only what the
+// ledger has recorded there. Place and Rehearse look at the medium itself: see
+// lookAtMirror.
 type Extra struct {
 	CID       string
 	Item      string
@@ -48,6 +49,43 @@ type Extra struct {
 	SizeBytes int64
 	// WouldRemove is true only where the medium's own marker arms it.
 	WouldRemove bool
+	// Files is how many files it comes to, when the medium was looked at.
+	Files int
+	// Inside is the path of the wanted item this is a leftover in, if it is one.
+	Inside string
+	// OnlyCopy is set when the ledger knows of no other copy anywhere.
+	OnlyCopy bool
+}
+
+// Grouped folds the leftovers of one item into one line when there are many. A
+// git mirror that has been repacked leaves hundreds, and they would bury the one
+// file somebody would have wanted to know about.
+func Grouped(extras []Extra) []Extra {
+	const few = 5
+	key := func(e Extra) string { return e.TargetID + "\x00" + e.Inside }
+	n := map[string]int{}
+	for _, e := range extras {
+		n[key(e)]++
+	}
+	var out []Extra
+	at := map[string]int{}
+	for _, e := range extras {
+		if e.Inside == "" || n[key(e)] <= few {
+			out = append(out, e)
+			continue
+		}
+		i, ok := at[key(e)]
+		if !ok {
+			i = len(out)
+			at[key(e)] = i
+			g := e
+			g.RelPath, g.Files, g.SizeBytes = "old files in "+e.Inside, 0, 0
+			out = append(out, g)
+		}
+		out[i].Files += e.Files
+		out[i].SizeBytes += e.SizeBytes
+	}
+	return out
 }
 
 // Shortfall is an item that cannot reach the redundancy it asks for. It is a
@@ -268,6 +306,24 @@ func (p *Pantry) Plan() (Plan, error) {
 		}
 	}
 
+	// A policy that matches nothing at all looks exactly like a drive that is
+	// complete, unless somebody says so (gh #14).
+	takes := map[string]bool{}
+	for _, w := range pl.Wants {
+		takes[w.TargetID] = true
+	}
+	for _, v := range views {
+		if v.ID == p.LocalTargetID || v.Marker == nil || takes[v.ID] {
+			continue
+		}
+		if a := v.Marker.Accepts; len(a.Labels) > 0 || a.Where != "" {
+			pl.Notes = append(pl.Notes, fmt.Sprintf(
+				"%s takes nothing: no item in the inventory matches its policy (%s). "+
+					"For a drive that takes everything: code-pantry target set %s -where 'size >= 0'",
+				v.ID, describeAccepts(a), v.Marker.Root))
+		}
+	}
+
 	// Extras: recorded on a medium, not called for by it. Only computed for
 	// media that are attached — what is on an unplugged drive is not something
 	// to have opinions about.
@@ -293,7 +349,7 @@ func (p *Pantry) Plan() (Plan, error) {
 			}
 			pl.Extras = append(pl.Extras, Extra{
 				CID: c.CID, Item: name, TargetID: v.ID, RelPath: c.Path,
-				SizeBytes: c.SizeBytes, WouldRemove: v.Marker.Armed(),
+				SizeBytes: c.SizeBytes, WouldRemove: v.Marker.Armed() && offLimits(*v.Marker) == nil,
 			})
 		}
 	}
@@ -397,6 +453,17 @@ func acceptReason(m target.Marker, it model.Sized, labels []string) (string, boo
 		return "rule: " + m.Rule().Source(), true
 	}
 	return "", false
+}
+
+func describeAccepts(a target.Accepts) string {
+	var parts []string
+	if len(a.Labels) > 0 {
+		parts = append(parts, "label "+strings.Join(a.Labels, " or "))
+	}
+	if a.Where != "" {
+		parts = append(parts, "rule "+a.Where)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func onlineOf(views []TargetView, id string) bool {

@@ -2,7 +2,10 @@
 
 package app
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
 
 // fsSpace has no answer off unix. Returning an error, not zeros: a zero
 // capacity would render as an empty drive, and "I cannot measure" and "there
@@ -12,3 +15,5 @@ func fsSpace(path string) (capacity, free int64, err error) {
 }
 
 func fsBlock(string) int64 { return 1 }
+
+func deviceOf(os.FileInfo) uint64 { return 0 }

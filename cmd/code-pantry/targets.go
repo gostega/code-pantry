@@ -95,7 +95,7 @@ func cmdTargetShow(p *app.Pantry, root string) error {
 	if m.Armed() {
 		fmt.Println()
 		fmt.Println("  ARMED: this medium deletes anything policy does not call for, without")
-		fmt.Println("  asking, on attach. That was decided when it was armed, and there is no")
+		fmt.Println("  asking, whenever it is filled. That was decided when it was armed, and there is no")
 		fmt.Println("  prompt at use time by design. Change it here if it is not what you want.")
 	}
 	if !m.Writable() {
@@ -131,7 +131,7 @@ func cmdTargetAdd(p *app.Pantry, root string, opts app.AddTargetOptions, assumeY
 	fmt.Printf("  cid %s — this medium keeps that identity wherever it is mounted\n", m.CID)
 	if m.Armed() {
 		fmt.Println()
-		fmt.Println("  ARMED. On attach this medium will delete anything policy does not call")
+		fmt.Println("  ARMED. Whenever it is filled, it deletes anything policy does not call")
 		fmt.Println("  for, unattended and without asking. You have just made that decision;")
 		fmt.Println("  it will not be put to you again.")
 	}
@@ -156,7 +156,7 @@ func confirmTarget(root string, opts app.AddTargetOptions) (bool, error) {
 	fmt.Println("  write to this medium, and only to media carrying such a file.")
 	if opts.MirrorPolicy == target.MirrorHard {
 		fmt.Println()
-		fmt.Println("  YOU ARE ARMING A HARD MIRROR. On attach this medium will DELETE anything")
+		fmt.Println("  YOU ARE ARMING A HARD MIRROR. Whenever it is filled, it will DELETE anything")
 		fmt.Println("  policy does not call for, unattended, with no further confirmation — that")
 		fmt.Println("  is the point of it, and this is the only time you will be asked.")
 	}
@@ -202,6 +202,7 @@ func planRows(pl app.Plan) ([]render.PlanRow, []render.PlanExtra, []render.PlanS
 		extras = append(extras, render.PlanExtra{
 			Item: e.Item, TargetID: e.TargetID, RelPath: e.RelPath,
 			SizeBytes: e.SizeBytes, WouldRemove: e.WouldRemove,
+			Files: e.Files, OnlyCopy: e.OnlyCopy,
 		})
 	}
 	short := make([]render.PlanShortfall, 0, len(pl.Shortfalls))
@@ -313,7 +314,7 @@ func cmdTargetSet(p *app.Pantry, root string, c app.TargetChange, assumeYes bool
 		}
 		if after.Armed() && !before.Armed() {
 			fmt.Println()
-			fmt.Println("  YOU ARE ARMING A HARD MIRROR. On attach this medium will DELETE anything")
+			fmt.Println("  YOU ARE ARMING A HARD MIRROR. Whenever it is filled, it will DELETE anything")
 			fmt.Println("  policy does not call for, unattended, with no further confirmation — that")
 			fmt.Println("  is the point of it, and this is the only time you will be asked.")
 		}
@@ -338,7 +339,7 @@ func cmdTargetSet(p *app.Pantry, root string, c app.TargetChange, assumeYes bool
 	fmt.Printf("  wrote %s\n", target.MarkerPath(root))
 	if now.Armed() && !before.Armed() {
 		fmt.Println()
-		fmt.Println("  ARMED. On attach this medium will delete anything policy does not call")
+		fmt.Println("  ARMED. Whenever it is filled, it deletes anything policy does not call")
 		fmt.Println("  for, unattended and without asking. You have just made that decision;")
 		fmt.Println("  it will not be put to you again.")
 	}

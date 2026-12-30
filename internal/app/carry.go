@@ -29,7 +29,8 @@ type PlaceOptions struct {
 // PlaceProgress is how far one item has got.
 type PlaceProgress struct {
 	TargetID, Item string
-	// Phase is copying, checking (reading back) or comparing.
+	// Phase is copying, checking (reading back), comparing or removing, or what
+	// is being looked at.
 	Phase string
 	// Done and Total count work rather than size: every byte is written once
 	// and read back once. Total is 0 until the amount is known.
@@ -39,7 +40,12 @@ type PlaceProgress struct {
 // PlaceResult is what happened to one item on one medium.
 type PlaceResult struct {
 	TargetID, Item string
-	// Action is copied, updated, held, no-room, not-on-shelf or failed.
+	// Path is where on the medium, for something removed.
+	Path string
+	// Inside is the path of the item it was a leftover in, if it was one.
+	Inside string
+	// Action is copied, updated, held, no-room, not-on-shelf or failed; or
+	// removed or not-removed, for something a hard mirror should not have.
 	Action   string
 	Bytes    int64
 	Note     string
@@ -53,6 +59,8 @@ type PlaceReport struct {
 	Results []PlaceResult
 	// Untouched is attached media nothing was written to, and why.
 	Untouched []MediumNote
+	// Mirrors is one note for each medium that should hold nothing else.
+	Mirrors []MirrorNote
 	// Snapshots is the catalogue written to each medium afterwards.
 	Snapshots []ReplicaResult
 	// Leftovers are unfinished copies nothing will carry on from.
@@ -129,9 +137,9 @@ func (p *Pantry) knownMedium(id string) error {
 // Place carries the plan out: it copies onto each attached medium what its
 // policy calls for and it does not already hold.
 //
-// It removes nothing, on any medium, whatever its mirror policy. It never asks
-// anything either: what a medium takes was decided when it was configured
-// (ADR-0008), and reading from stdin here would be a bug.
+// From a medium armed as a hard mirror it then removes everything else, which is
+// what arming it asked for. It never asks anything: that was decided when the
+// medium was configured (ADR-0008), and reading from stdin here would be a bug.
 //
 // One failure never fails the run (AGENTS.md principle 7).
 func (p *Pantry) Place(ctx context.Context, opts PlaceOptions) (PlaceReport, error) {
@@ -171,7 +179,7 @@ func (p *Pantry) Place(ctx context.Context, opts PlaceOptions) (PlaceReport, err
 				wants = append(wants, w)
 			}
 		}
-		if note := p.placeOn(ctx, v, inCopyOrder(wants), opts, &rep); note != nil {
+		if note := p.fill(ctx, v, inCopyOrder(wants), opts, &rep); note != nil {
 			rep.Untouched = append(rep.Untouched, *note)
 			continue
 		}
@@ -240,16 +248,20 @@ var flushMedium = func(at string) error {
 // complete reports whether every item wanted on a medium is on it.
 func complete(results []PlaceResult, id string) bool {
 	for _, r := range results {
-		if r.TargetID == id && r.Action != "copied" && r.Action != "updated" && r.Action != "held" {
+		if r.TargetID != id {
+			continue
+		}
+		switch r.Action {
+		case "no-room", "not-on-shelf", "failed":
 			return false
 		}
 	}
 	return true
 }
 
-// placeOn copies the wanted items onto one medium. It returns a note when the
+// fill brings one medium to what it should hold. It returns a note when the
 // medium could not be used, or went away part way.
-func (p *Pantry) placeOn(ctx context.Context, v TargetView, wants []Want, opts PlaceOptions, rep *PlaceReport) *MediumNote {
+func (p *Pantry) fill(ctx context.Context, v TargetView, wants []Want, opts PlaceOptions, rep *PlaceReport) *MediumNote {
 	// The marker is asked again here, right before writing, because that is
 	// where the safety property has to hold (AGENTS.md principle 6).
 	root, m, err := openMedium(*v.Marker)
@@ -260,30 +272,90 @@ func (p *Pantry) placeOn(ctx context.Context, v TargetView, wants []Want, opts P
 	if note := offLimits(m); note != nil {
 		return note // changed since the plan was made
 	}
-	reserve, _ := target.ParseSize(m.Reserve)
+	// When everything else is done: a mirror may have removed some of them.
+	defer func() { rep.Leftovers = append(rep.Leftovers, leftovers(root, m.ID, wants)...) }()
 
-	for _, w := range wants {
-		if ctx.Err() != nil {
-			return nil
-		}
-		r := p.placeOne(ctx, root, reserve, w, wants, opts.Progress)
-		if ctx.Err() != nil && r.Err != nil {
-			return nil // stopped, not failed: the next run carries on from here
-		}
+	report := func(r PlaceResult) {
 		rep.Results = append(rep.Results, r)
 		if opts.Result != nil {
 			opts.Result(r)
 		}
+	}
+	if m.Fill != target.FillMirror {
+		return p.copyOnto(ctx, root, m, wants, wants, opts, report)
+	}
+	if !m.Armed() {
+		note := p.copyOnto(ctx, root, m, wants, wants, opts, report)
+		if note == nil && ctx.Err() == nil {
+			rep.mirrored(m, p.lookAtMirror(ctx, root, m, wants, rep.settled, opts.Progress))
+		}
+		return note
+	}
+
+	// An armed mirror. Copying comes first, so that nothing goes before what
+	// replaces it has landed, and so that a drive pulled out early has the things
+	// that matter. What would not fit, or was in the way, is tried again once the
+	// extras have gone.
+	var held []PlaceResult
+	note := p.copyOnto(ctx, root, m, wants, wants, opts, func(r PlaceResult) {
+		if r.Action == "no-room" || r.Action == "failed" {
+			held = append(held, r)
+			return
+		}
+		report(r)
+	})
+	if note == nil && ctx.Err() == nil && p.prune(ctx, root, m, wants, opts, rep) > 0 && len(held) > 0 && ctx.Err() == nil {
+		var again []Want
+		for _, w := range wants {
+			for _, r := range held {
+				if r.Item == w.Item {
+					again = append(again, w)
+				}
+			}
+		}
+		held = nil
+		if note = p.copyOnto(ctx, root, m, again, wants, opts, report); note == nil && ctx.Err() == nil {
+			p.prune(ctx, root, m, wants, opts, rep)
+		}
+	}
+	for _, r := range held {
+		report(r)
+	}
+	return note
+}
+
+// settled reports whether an item is on its medium as the pantry has it.
+func (r *PlaceReport) settled(w Want) bool {
+	for i := len(r.Results) - 1; i >= 0; i-- {
+		if x := r.Results[i]; x.TargetID == w.TargetID && x.Item == w.Item && x.Path == "" {
+			return x.Action == "held" || x.Action == "copied" || x.Action == "updated"
+		}
+	}
+	return false
+}
+
+// copyOnto copies items onto a medium whose marker has just been checked. all is
+// everything the medium is to have, of which wants may be only a part.
+func (p *Pantry) copyOnto(ctx context.Context, root *os.Root, m target.Marker, wants, all []Want, opts PlaceOptions, report func(PlaceResult)) *MediumNote {
+	reserve, _ := target.ParseSize(m.Reserve)
+	for _, w := range wants {
+		if ctx.Err() != nil {
+			return nil
+		}
+		r := p.placeOne(ctx, root, reserve, w, all, opts.Progress)
+		if ctx.Err() != nil && r.Err != nil {
+			return nil // stopped, not failed: the next run carries on from here
+		}
+		report(r)
 		if r.Err != nil {
 			// Forty items failing one after another because the drive was pulled
 			// out is one event, not forty.
 			if now, err := target.Read(m.Root); err != nil || now.CID != m.CID {
-				return &MediumNote{TargetID: v.ID, Root: m.Root, Err: true,
+				return &MediumNote{TargetID: m.ID, Root: m.Root, Err: true,
 					Why: "it went away part way through. What was copied before that is recorded"}
 			}
 		}
 	}
-	rep.Leftovers = append(rep.Leftovers, leftovers(root, m.ID, wants)...)
 	return nil
 }
 
@@ -325,7 +397,7 @@ func (p *Pantry) placeOne(ctx context.Context, root *os.Root, reserve int64, w W
 		}
 		r.Note = "moved from " + from
 	} else if from != "" {
-		r.Note = "the medium also has it at " + from + ", where it used to belong. Delete that one by hand"
+		r.Note = "the medium also has it at " + from + ", where it used to belong"
 	}
 
 	var mu sync.Mutex // small files are written several at a time
@@ -556,11 +628,18 @@ type Rehearsal struct {
 	Untouched []MediumNote
 	// NotOnShelf are wanted and not in the pantry to be copied.
 	NotOnShelf []Want
+	// Remove is what would go from media armed as hard mirrors.
+	Remove []Extra
+	// Mirrors is what else there is to say about mirror media, armed or not.
+	Mirrors []MirrorNote
+	// Writes and Frees are the bytes that would be written to and removed from
+	// each medium.
+	Writes, Frees map[string]int64
 }
 
 // Rehearse looks at the files a plan is about. It writes nothing anywhere.
-func (p *Pantry) Rehearse(pl Plan) (Rehearsal, error) {
-	var out Rehearsal
+func (p *Pantry) Rehearse(ctx context.Context, pl Plan) (Rehearsal, error) {
+	out := Rehearsal{Writes: map[string]int64{}, Frees: map[string]int64{}}
 	views, err := p.Targets()
 	if err != nil {
 		return out, err
@@ -575,7 +654,7 @@ func (p *Pantry) Rehearse(pl Plan) (Rehearsal, error) {
 				wants = append(wants, w)
 			}
 		}
-		if len(wants) == 0 {
+		if len(wants) == 0 && v.Marker.Fill != target.FillMirror {
 			continue
 		}
 		if note := offLimits(*v.Marker); note != nil {
@@ -591,77 +670,171 @@ func (p *Pantry) Rehearse(pl Plan) (Rehearsal, error) {
 			out.Untouched = append(out.Untouched, MediumNote{TargetID: v.ID, Root: v.Marker.Root, Why: err.Error(), Err: true})
 			continue
 		}
-		c := &copier{root: root, block: fsBlock(v.Marker.Root)}
-		room := int64(-1)
-		if capacity, free, err := fsSpace(v.Marker.Root); err == nil && capacity > 0 {
-			reserve, _ := target.ParseSize(v.Marker.Reserve)
-			room = max(free-reserve, 0)
-		}
-		for _, w := range wants {
-			src, _, ok := p.shelfCopy(w)
-			var it shelfItem
-			if ok {
-				it, err = readShelf(src, filepath.Base(w.RelPath))
-			}
-			if !ok || (err == nil && len(it.files) == 0) {
-				if !w.Held {
-					out.NotOnShelf = append(out.NotOnShelf, w)
-				}
-				continue
-			}
-			var todo, unsure []shelfFile
-			var dirs []string
-			var dir string
-			from, moved := p.movedFrom(root, w, wants)
-			at := filepath.ToSlash(w.RelPath)
-			if moved {
-				at = from
-			}
-			if err == nil {
-				// Where place would build it, so that what an interrupted run
-				// has already finished is not counted again.
-				dir, _, _, err = c.buildDir(it, at)
-			}
-			if err == nil {
-				// place clears these away before it needs the room.
-				var spare int64
-				if _, spare, err = c.unfinished(it, dir); room >= 0 {
-					room += spare
-				}
-			}
-			if err == nil {
-				todo, unsure, err = c.diff(it, src, dir)
-			}
-			if err == nil {
-				err = c.tooBig(todo)
-			}
-			if err == nil {
-				err = c.sameName(it)
-			}
-			dirs = c.missingDirs(it, dir)
-			if err != nil {
-				out.Problems = append(out.Problems, PlaceResult{TargetID: v.ID, Item: w.Item, Action: "failed", Err: err})
-				continue
-			}
-			var size int64
-			for _, f := range todo {
-				size += f.size
-			}
-			need := c.spaceFor(todo, len(dirs))
-			switch {
-			case room >= 0 && need > room:
-				out.NoRoom = append(out.NoRoom, PlaceResult{TargetID: v.ID, Item: w.Item, Action: "no-room", Bytes: need,
-					Note: fmt.Sprintf("needs %s, and there would be room for %s", model.Bytes(need), model.Bytes(room))})
-				continue
-			case w.Held && (moved || len(todo)+len(unsure) > 0 || (it.git && len(dirs) > 0)):
-				w.SizeBytes = size
-				out.Updates = append(out.Updates, w)
-			}
-			if room >= 0 {
-				room -= need
-			}
-		}
+		p.rehearseOn(ctx, root, *v.Marker, wants, &out)
 		root.Close()
 	}
-	return out, nil
+	return out, ctx.Err()
+}
+
+func (p *Pantry) rehearseOn(ctx context.Context, root *os.Root, m target.Marker, wants []Want, out *Rehearsal) {
+	c := &copier{root: root, block: fsBlock(root.Name())}
+	room := int64(-1)
+	if capacity, free, err := fsSpace(m.Root); err == nil && capacity > 0 {
+		reserve, _ := target.ParseSize(m.Reserve)
+		room = max(free-reserve, 0)
+	}
+	unsettled := map[string]bool{}
+	fit := func(n needed) bool {
+		if room >= 0 && n.space > room {
+			return false
+		}
+		if room >= 0 {
+			room -= n.space
+		}
+		out.Writes[m.ID] += n.size
+		return true
+	}
+	type big struct {
+		w Want
+		n needed
+	}
+	var tight []big
+	for _, w := range wants {
+		n, state, err := p.needFor(c, w, wants)
+		if room >= 0 {
+			room += n.spare
+		}
+		if n.moved {
+			unsettled[w.CID] = true // it is where it was until place has moved it
+		}
+		switch {
+		case err != nil:
+			unsettled[w.CID] = true
+			out.Problems = append(out.Problems, PlaceResult{TargetID: m.ID, Item: w.Item, Action: "failed", Err: err})
+		case state == "not-on-shelf":
+			unsettled[w.CID] = true
+			if !w.Held {
+				out.NotOnShelf = append(out.NotOnShelf, w)
+			}
+		case !fit(n):
+			tight = append(tight, big{w, n})
+		case w.Held && state == "differs":
+			w.SizeBytes = n.size
+			out.Updates = append(out.Updates, w)
+		}
+	}
+
+	if m.Fill == target.FillMirror {
+		// What does not fit yet may once the extras have gone, so its old copy
+		// counts as staying until that is known.
+		look := p.lookAtMirror(ctx, root, m, wants, func(w Want) bool {
+			for _, b := range tight {
+				if b.w.CID == w.CID {
+					return false
+				}
+			}
+			return !unsettled[w.CID]
+		}, nil)
+		note := mirrorNote(m, look)
+		if m.Armed() {
+			for _, e := range look.Extras {
+				if i := strings.TrimSuffix(e.RelPath, staging); i != e.RelPath && e.Inside == "" && builtAt(wants, i) {
+					continue // place finishes this one rather than removing it
+				}
+				if e.Inside != "" && strings.HasSuffix(e.RelPath, staging) {
+					if fi, err := root.Lstat(e.RelPath); err == nil && fi.Mode().IsRegular() {
+						continue // cleared away before copying, on any medium, and counted there
+					}
+				}
+				out.Remove = append(out.Remove, e)
+				out.Frees[m.ID] += e.SizeBytes
+			}
+			if room >= 0 {
+				room += out.Frees[m.ID]
+			}
+		}
+		out.Mirrors = append(out.Mirrors, note)
+	}
+	for _, b := range tight {
+		if fit(b.n) {
+			if b.w.Held {
+				b.w.SizeBytes = b.n.size
+				out.Updates = append(out.Updates, b.w)
+			}
+			continue
+		}
+		out.NoRoom = append(out.NoRoom, PlaceResult{TargetID: m.ID, Item: b.w.Item, Action: "no-room", Bytes: b.n.space,
+			Note: fmt.Sprintf("needs %s, and there would be room for %s", model.Bytes(b.n.space), model.Bytes(room))})
+	}
+}
+
+// builtAt reports whether an item still to be copied would be put together
+// beside this path.
+func builtAt(wants []Want, rel string) bool {
+	for _, w := range wants {
+		if filepath.ToSlash(w.RelPath) == rel && !w.Held {
+			return true
+		}
+	}
+	return false
+}
+
+// needed is what one item would take from a medium.
+type needed struct {
+	size  int64 // bytes to write
+	space int64 // the room they take up
+	spare int64 // room place frees first, from what was left half written
+	moved bool  // the medium has it, somewhere else
+}
+
+// needFor is what an item would take, and whether it is not-on-shelf, same or
+// differs.
+func (p *Pantry) needFor(c *copier, w Want, all []Want) (n needed, state string, err error) {
+	src, _, ok := p.shelfCopy(w)
+	if !ok {
+		return n, "not-on-shelf", nil
+	}
+	it, err := readShelf(src, filepath.Base(w.RelPath))
+	if err != nil {
+		return n, "", err
+	}
+	if len(it.files) == 0 {
+		return n, "not-on-shelf", nil
+	}
+	at := filepath.ToSlash(w.RelPath)
+	from, moved := p.movedFrom(c.root, w, all)
+	if n.moved = moved; moved {
+		at = from
+	}
+	// Where place would build it, so that what an interrupted run has already
+	// finished is not counted again.
+	dir, _, _, err := c.buildDir(it, at)
+	if err != nil {
+		return n, "", err
+	}
+	if _, n.spare, err = c.unfinished(it, dir); err != nil {
+		return n, "", err
+	}
+	on, _ := p.Store.PresenceAt(w.CID, w.TargetID)
+	c.doubt = on.VerifyResult.Bad()
+	todo, unsure, err := c.diff(it, src, dir)
+	if err == nil {
+		err = c.tooBig(todo)
+	}
+	if err == nil {
+		err = c.sameName(it)
+	}
+	if err != nil {
+		return n, "", err
+	}
+	for _, f := range todo {
+		n.size += f.size
+	}
+	dirs := len(c.missingDirs(it, dir))
+	n.space = c.spaceFor(todo, dirs)
+	if moved || len(todo)+len(unsure) > 0 || (it.git && dirs > 0) {
+		return n, "differs", nil
+	}
+	n.space = 0
+	return n, "same", nil
 }

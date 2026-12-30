@@ -56,6 +56,9 @@ type Pantry struct {
 	// that follows it to record.
 	synced map[string]string
 
+	// InventoryPath is the inventory this run was pointed at, found or not.
+	InventoryPath string
+
 	// Accept is an item whose changed bytes somebody has said are right.
 	Accept string
 
@@ -142,6 +145,7 @@ func Open(opts Options) (*Pantry, error) {
 		Inventory:     &config.Inventory{},
 		LocalTargetID: "local",
 		TargetID:      opts.TargetID,
+		InventoryPath: opts.InventoryPath,
 		ConfigPath:    configPath,
 		ConfigSource:  configSource,
 		Raw:           rawdriver.Driver{Token: os.Getenv("GITHUB_TOKEN")},

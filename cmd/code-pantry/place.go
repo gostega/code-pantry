@@ -29,7 +29,7 @@ func cmdPlace(ctx context.Context, p *app.Pantry, dryRun, paths bool, only strin
 		return placePaths(p, pl, only)
 	}
 	if dryRun {
-		return placeDryRun(p, only)
+		return placeDryRun(ctx, p, only)
 	}
 
 	bar := newPlaceBar()
@@ -52,7 +52,7 @@ func cmdPlace(ctx context.Context, p *app.Pantry, dryRun, paths bool, only strin
 	if rep.Interrupted {
 		return fmt.Errorf("stopped before the end. What was finished is recorded, and `place` carries on from there")
 	}
-	if rep.Count("failed") > 0 || anyErr(rep.Untouched) || noCatalogue(rep.Snapshots) {
+	if rep.Count("failed")+rep.Count("not-removed") > 0 || anyBlind(rep.Mirrors) || anyErr(rep.Untouched) || noCatalogue(rep.Snapshots) {
 		// Every item was still attempted. The exit code is for a script, which
 		// would otherwise take a drive with gaps in it for a complete one.
 		os.Exit(2)
@@ -63,6 +63,15 @@ func cmdPlace(ctx context.Context, p *app.Pantry, dryRun, paths bool, only strin
 func anyErr(notes []app.MediumNote) bool {
 	for _, n := range notes {
 		if n.Err {
+			return true
+		}
+	}
+	return false
+}
+
+func anyBlind(notes []app.MirrorNote) bool {
+	for _, n := range notes {
+		if n.Blind != nil && n.Armed {
 			return true
 		}
 	}
@@ -86,6 +95,16 @@ func printPlaced(r app.PlaceResult) {
 		fmt.Printf("  %-12s %-14s %-28s %v\n", "FAILED", r.TargetID, r.Item, r.Err)
 	case "no-room":
 		fmt.Printf("  %-12s %-14s %-28s %s\n", "NO ROOM", r.TargetID, r.Item, r.Note)
+	case "removed":
+		if r.Inside != "" {
+			return // counted in the summary: one repacked mirror leaves hundreds
+		}
+		fmt.Printf("  %-12s %-14s %-28s %10s  %s\n", r.Action, r.TargetID, r.Item, render.Bytes(r.Bytes), r.Path)
+		if r.Note != "" {
+			fmt.Printf("  %-12s   %s\n", "", r.Note)
+		}
+	case "not-removed":
+		fmt.Printf("  %-12s %-14s %-28s %v\n", "NOT REMOVED", r.TargetID, r.Path, r.Err)
 	case "not-on-shelf":
 		fmt.Printf("  %-12s %-14s %-28s not in the pantry yet, so there is nothing to copy — `sync` fetches it\n",
 			"skipped", r.TargetID, r.Item)
@@ -112,21 +131,30 @@ func printPlaceSummary(p *app.Pantry, rep app.PlaceReport) {
 		}
 	}
 
-	flagged, armed := map[string]int{}, map[string]bool{}
+	printMirrors(rep.Mirrors)
+	flagged := map[string]int{}
 	var order []string
-	for _, e := range rep.Plan.Extras {
-		if flagged[e.TargetID] == 0 {
-			order = append(order, e.TargetID)
+	flag := func(id string) {
+		if flagged[id] == 0 {
+			order = append(order, id)
 		}
-		flagged[e.TargetID]++
-		armed[e.TargetID] = armed[e.TargetID] || e.WouldRemove
+		flagged[id]++
+	}
+	mirror := map[string]bool{}
+	for _, m := range rep.Mirrors {
+		mirror[m.TargetID] = true
+		for _, e := range m.Flagged {
+			flag(e.TargetID)
+		}
+	}
+	for _, e := range rep.Plan.Extras {
+		if !mirror[e.TargetID] {
+			flag(e.TargetID)
+		}
 	}
 	for _, id := range order {
-		fmt.Printf("  %s: %d item(s) on it that its policy does not call for. Nothing was removed;\n"+
+		fmt.Printf("  %s: %d thing(s) on it that its policy does not call for. They stay;\n"+
 			"    `place -dry-run -id %s` lists them\n", id, flagged[id], id)
-		if armed[id] {
-			fmt.Println("    It is armed as a hard mirror, and removing them is not built yet.")
-		}
 	}
 
 	waiting := 0
@@ -157,15 +185,47 @@ func printPlaceSummary(p *app.Pantry, rep app.PlaceReport) {
 		}
 		return
 	}
-	var bytes int64
+	var bytes, freed int64
 	for _, r := range rep.Results {
-		if r.Action == "copied" || r.Action == "updated" {
+		switch r.Action {
+		case "copied", "updated":
 			bytes += r.Bytes
+		case "removed":
+			freed += r.Bytes
 		}
 	}
 	fmt.Printf("%d copied, %d updated, %d already there, %d without room, %d failed — %s written and read back\n",
 		rep.Count("copied"), rep.Count("updated"), rep.Count("held"), rep.Count("no-room"), rep.Count("failed"),
 		render.Bytes(bytes))
+	if n := rep.Count("removed"); n > 0 {
+		inside := 0
+		for _, r := range rep.Results {
+			if r.Action == "removed" && r.Inside != "" {
+				inside++
+			}
+		}
+		of := ""
+		if inside > 0 {
+			of = fmt.Sprintf(", %d of them old files inside items that stay", inside)
+		}
+		fmt.Printf("%d removed from hard mirrors%s — %s freed\n", n, of, render.Bytes(freed))
+	}
+}
+
+// printMirrors says what a mirror could not be made exact about, and why.
+func printMirrors(notes []app.MirrorNote) {
+	for _, n := range notes {
+		if n.Blind != nil {
+			what := "what is extra on it cannot be told"
+			if n.Armed {
+				what = "nothing is removed from it, because what is extra cannot be told"
+			}
+			fmt.Fprintf(os.Stderr, "  ! %s: %s: %v\n", n.TargetID, what, n.Blind)
+		}
+		for _, l := range n.Left {
+			fmt.Printf("  %s: stays, though not called for: %s\n", n.TargetID, l)
+		}
+	}
 }
 
 func printUntouched(p *app.Pantry, notes []app.MediumNote) {
@@ -192,12 +252,12 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func placeDryRun(p *app.Pantry, only string) error {
+func placeDryRun(ctx context.Context, p *app.Pantry, only string) error {
 	pl, err := p.PlacePlan(only)
 	if err != nil {
 		return err
 	}
-	re, err := p.Rehearse(pl)
+	re, err := p.Rehearse(ctx, pl)
 	if err != nil {
 		return err
 	}
@@ -221,9 +281,34 @@ func placeDryRun(p *app.Pantry, only string) error {
 		}
 	}
 	pl.Wants = kept
+	// A mirror was looked at itself, so what is extra comes from there and not
+	// from what the ledger has recorded.
+	looked := map[string]bool{}
+	for _, n := range re.Mirrors {
+		looked[n.TargetID] = true
+	}
+	extras := re.Remove
+	for _, n := range re.Mirrors {
+		extras = append(extras, n.Flagged...)
+	}
+	for _, e := range pl.Extras {
+		if !looked[e.TargetID] {
+			extras = append(extras, e)
+		}
+	}
+	pl.Extras = app.Grouped(extras)
 
-	wants, extras, short := planRows(pl)
-	render.Plan(os.Stdout, wants, extras, short, pl.Problems, pl.Notes, false)
+	wants, extraRows, short := planRows(pl)
+	render.Plan(os.Stdout, wants, extraRows, short, pl.Problems, pl.Notes, false)
+	if len(re.Mirrors) > 0 {
+		fmt.Println()
+		printMirrors(re.Mirrors)
+		for _, n := range re.Mirrors {
+			if n.Armed && n.Blind == nil && !removes(re.Remove, n.TargetID) {
+				fmt.Printf("  %s: looked through, and nothing would be removed\n", n.TargetID)
+			}
+		}
+	}
 
 	if len(re.Updates) > 0 {
 		fmt.Printf("\nWOULD CHECK AND UPDATE — %d item(s)\n\n", len(re.Updates))
@@ -260,6 +345,15 @@ func placeDryRun(p *app.Pantry, only string) error {
 	return p.Flush()
 }
 
+func removes(extras []app.Extra, id string) bool {
+	for _, e := range extras {
+		if e.TargetID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // placeBar draws one line of progress on a terminal, and nothing anywhere else.
 type placeBar struct {
 	on      bool
@@ -289,7 +383,7 @@ func (b *placeBar) update(pr app.PlaceProgress) {
 	}
 	b.drawn = now
 	if pr.Total == 0 {
-		fmt.Fprintf(os.Stderr, "\r\033[K  %s  %s  comparing…", pr.TargetID, pr.Item)
+		fmt.Fprintf(os.Stderr, "\r\033[K  %s  %s  %s…", pr.TargetID, pr.Item, pr.Phase)
 		return
 	}
 	line := fmt.Sprintf("  %s  %s  %d%% of %s, %s", pr.TargetID, pr.Item,

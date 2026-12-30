@@ -2,7 +2,10 @@
 
 package app
 
-import "syscall"
+import (
+	"os"
+	"syscall"
+)
 
 // fsSpace asks the filesystem under path how big it is and how much is left.
 //
@@ -26,4 +29,12 @@ func fsBlock(path string) int64 {
 		return 1
 	}
 	return int64(st.Bsize)
+}
+
+// deviceOf is which filesystem a file is on.
+func deviceOf(fi os.FileInfo) uint64 {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return uint64(st.Dev)
+	}
+	return 0
 }

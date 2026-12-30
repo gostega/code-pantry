@@ -130,9 +130,30 @@ it:
 - **Size and date decide what to look at, content decides what to do.** A file
   whose date differs is read on both sides, so a hand copy is recognised rather
   than written again.
-- **Nothing is removed,** including on an armed hard mirror. The plan only knows
-  about extras the ledger has recorded, so a file put on the drive by hand would
-  be deleted without ever having been shown. Walking the medium comes first.
+
+## Removing from a hard mirror
+
+`internal/app/mirror.go` is the one place in the program that removes data.
+
+- **It works out what stays, and the rest is extra.** The other way round, a file
+  nobody had recorded would be missed, or removed without having been listed. The
+  dry run, the preview and `place` share one function, `lookAtMirror`.
+- **Copy, remove, then retry what did not fit.** Removing first would leave a drive
+  pulled out early with less than it came with.
+- **Names are matched by what they are, not how they are spelled.** FAT ignores
+  case and drops a trailing dot, and a Mac writes é as two characters. A wanted
+  file the drive lists under another spelling is found by comparing inodes. If
+  that fails, nothing on the drive is removed.
+- **A wanted item's old files go only if the pantry's copy is sound.** Its checksum
+  is checked first, or `git fsck` for a mirror. Otherwise a file the pantry had
+  lost would look like an old version of itself.
+- **The marker is read again before every removal,** so a drive that is swapped,
+  pulled or disarmed part way stops it.
+- **Removals go through the medium's `os.Root`,** which no link or `..` leads out
+  of. Mount points come from `/proc/self/mountinfo`, because a bind mount has the
+  same device number as the folder around it.
+- **None of this is a confirmation.** Each refusal is a state in which the answer
+  would be wrong, and none can be answered at the prompt (ADR-0008).
 
 ## Installing, and why the pantry holds its own reader
 

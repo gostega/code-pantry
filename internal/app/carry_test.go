@@ -105,19 +105,6 @@ func TestPlaceLooksAtTheMediumNotTheLedger(t *testing.T) {
 	}
 }
 
-func TestPlaceRemovesNothingEvenWhenArmed(t *testing.T) {
-	p, _ := placePantry(t)
-	dir := addMedium(t, p, "stick", AddTargetOptions{
-		Labels: []string{"bootstrap"}, Fill: target.FillMirror, MirrorPolicy: target.MirrorHard})
-	extra := filepath.Join(dir, "assets", "cheap-tarball", "blob")
-	write(t, extra, "on it already")
-	rep := place(t, p)
-	if len(rep.Plan.Extras) != 1 || !rep.Plan.Extras[0].WouldRemove {
-		t.Fatalf("the test needs an extra an armed mirror would remove: %+v", rep.Plan.Extras)
-	}
-	read(t, extra)
-}
-
 func TestPlaceLeavesReportFrozenAndUnmarkedMediaAlone(t *testing.T) {
 	for _, mode := range []target.Mode{target.ModeReport, target.ModeFrozen} {
 		p, _ := placePantry(t)
@@ -291,7 +278,7 @@ func TestNoRoomWritesNothing(t *testing.T) {
 		t.Error("something was written for an item that does not fit")
 	}
 	pl, _ := p.PlacePlan("stick")
-	if re, err := p.Rehearse(pl); err != nil || len(re.NoRoom) != 1 {
+	if re, err := p.Rehearse(context.Background(), pl); err != nil || len(re.NoRoom) != 1 {
 		t.Errorf("the dry run should say so first: %+v %v", re, err)
 	}
 }
@@ -598,7 +585,7 @@ func TestTheRehearsalKnowsWhatPlaceWouldDo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	re, err := p.Rehearse(pl)
+	re, err := p.Rehearse(context.Background(), pl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -654,6 +641,21 @@ func TestPlaceCommandAsksNothing(t *testing.T) {
 	}
 	if out, err = run("-h"); err != nil || !strings.Contains(out, "Commands:") {
 		t.Errorf("-h should print the usage and succeed: %v\n%s", err, out)
+	}
+	// The armed one again, with something on it nobody has recorded.
+	write(t, filepath.Join(one, "holiday.txt"), "sun")
+	if out, err = run("place", "-dry-run", "-id", "one"); err != nil || !strings.Contains(out, "WOULD REMOVE — 1 item(s)") || !strings.Contains(out, "holiday.txt") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	read(t, filepath.Join(one, "holiday.txt"))
+	if out, err = run("place", "-id", "one"); err != nil || !strings.Contains(out, "1 removed from hard mirrors") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(one, "holiday.txt")); err == nil {
+		t.Error("it is still there")
+	}
+	if out, err = run("place", "-dry-run", "-id", "one"); err != nil || !strings.Contains(out, "looked through, and nothing would be removed") {
+		t.Errorf("having looked and found nothing has to be said: %v\n%s", err, out)
 	}
 	// Nothing a medium in mode frozen is told about may read as if it will happen.
 	if out, err = run("target", "set", two, "-mode", "frozen", "-yes"); err != nil {
