@@ -184,3 +184,27 @@ func TestResumingUnderAWrongLabel(t *testing.T) {
 		})
 	}
 }
+
+func TestAPartNobodyAskedForIsRefused(t *testing.T) {
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if asked++; asked > 5 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write([]byte("AAAA"))
+	}))
+	defer srv.Close()
+	dest := t.TempDir()
+	part := filepath.Join(dest, "disk.iso.part")
+	os.WriteFile(part, []byte("\x00\x01"), 0o644)
+	res := Driver{}.Sync(context.Background(), Request{Name: "item", URL: srv.URL + "/disk.iso"}, dest)
+	if b, _ := os.ReadFile(part); res.Err == nil || asked != 2 || string(b) != "\x00\x01" {
+		t.Errorf("asked %d times, %v, partial %q", asked, res.Err, b)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "disk.iso")); err == nil {
+		t.Error("something was kept as the file")
+	}
+}
