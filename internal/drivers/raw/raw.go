@@ -323,6 +323,10 @@ func (d Driver) downloadFrom(ctx context.Context, a asset, part string, pageOK, 
 	append_ := false
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
+		if have == 0 {
+			// Part of a file nobody asked for a part of. There is no saying which.
+			return fmt.Errorf("%s: the server sent only part of the file, unasked", masked(a.URL))
+		}
 		append_ = true
 	case http.StatusOK:
 		// The server ignored the range and is sending the whole file. Start
