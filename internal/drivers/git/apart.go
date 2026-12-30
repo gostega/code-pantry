@@ -38,6 +38,27 @@ func CheckApart(ctx context.Context, dir string) error {
 	}
 	defer os.RemoveAll(tmp)
 
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := ownObjects(root); err != nil {
+		return err
+	}
+	for name, needed := range map[string]bool{"HEAD": true, "config": false} {
+		fi, err := root.Lstat(name)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			if needed {
+				return Fault{"it has no " + name}
+			}
+		case err != nil:
+			return err
+		case !fi.Mode().IsRegular():
+			return Fault{"its " + name + " is not a file"} // reading a pipe would wait for ever
+		}
+	}
 	config, err := plainConfig(ctx, filepath.Join(dir, "config"))
 	if err != nil {
 		return err
@@ -50,14 +71,6 @@ func CheckApart(ctx context.Context, dir string) error {
 			return err
 		}
 	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	if fi, err := root.Stat("objects"); err != nil || !fi.IsDir() {
-		return errors.New("it has no objects folder")
-	}
 	for _, name := range []string{"HEAD", "packed-refs", "shallow", "refs", "reftable"} {
 		if err := copyInto(root, name, tmp); err != nil {
 			return err
@@ -67,7 +80,33 @@ func CheckApart(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	return fsck(ctx, tmp, "GIT_OBJECT_DIRECTORY="+objects)
+	at := "GIT_OBJECT_DIRECTORY=" + objects
+	if err := fsck(ctx, tmp, at); err != nil {
+		return err
+	}
+	return named(ctx, tmp, at)
+}
+
+// ownObjects checks that every object is on the drive itself. git follows links,
+// and alternates, to wherever they lead on this machine.
+func ownObjects(root *os.Root) error {
+	switch fi, err := root.Lstat("objects"); {
+	case errors.Is(err, fs.ErrNotExist) || err == nil && !fi.IsDir():
+		return Fault{"it has no objects folder"}
+	case err != nil:
+		return err
+	}
+	return fs.WalkDir(root.FS(), "objects", func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case p == "objects/info/alternates":
+			return errBorrows
+		case !d.IsDir() && !d.Type().IsRegular():
+			return Fault{p + " is not a file but a link or something like it, so what it holds is not on the drive"}
+		}
+		return nil
+	})
 }
 
 // plainConfig is a config that says how a repository is stored, and nothing else
@@ -82,7 +121,7 @@ func plainConfig(ctx context.Context, from string) ([]byte, error) {
 			continue // not set, which is the ordinary case
 		}
 		if !strings.Contains(" "+key.known+" ", " "+v+" ") {
-			return nil, fmt.Errorf("its config has %s %q, which is not one git has", key.name, v)
+			return nil, fmt.Errorf("its config has %s %q, which this version does not know", key.name, v)
 		}
 		fmt.Fprintf(&ext, "\t%s = %s\n", key.name, v)
 	}

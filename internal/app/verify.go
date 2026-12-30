@@ -13,6 +13,7 @@ import (
 	gitdriver "github.com/gostega/code-pantry/internal/drivers/git"
 	"github.com/gostega/code-pantry/internal/ledger"
 	"github.com/gostega/code-pantry/internal/model"
+	"github.com/gostega/code-pantry/internal/target"
 )
 
 // VerifyInterval is how long a copy's verification stays good, by how badly you
@@ -106,9 +107,11 @@ func (p *Pantry) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, 
 	}
 	roots := map[string]string{p.LocalTargetID: p.Settings.Base}
 	away := map[string]bool{}
+	cids := map[string]string{}
 	for _, v := range views {
 		if v.Marker != nil {
 			roots[v.ID] = v.Marker.Root
+			cids[v.ID] = v.Marker.CID
 		}
 		away[v.ID] = v.Marker == nil && v.AlwaysConnected
 	}
@@ -177,9 +180,15 @@ func (p *Pantry) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, 
 			jobs[j].row.Recoverability.Disposability()
 	})
 
+	gone := map[string]bool{}
 	for i, jb := range jobs {
 		if ctx.Err() != nil {
 			break
+		}
+		if gone[jb.c.TargetID] {
+			rep.Skipped++
+			rep.SkipReason[wentAway]++
+			continue
 		}
 		if opts.Progress != nil {
 			opts.Progress(i+1, len(jobs), jb.row.Name, jb.c.SizeBytes)
@@ -188,8 +197,18 @@ func (p *Pantry) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, 
 		if ctx.Err() != nil {
 			continue // whatever it said, it was not allowed to finish
 		}
-		if errors.Is(err, gitdriver.ErrUnfinished) {
-			rep.Errors = append(rep.Errors, fmt.Errorf("%s on %s: %w", jb.row.Name, jb.c.TargetID, err))
+		if res != ledger.VerifyOK && !p.stillThere(jb.c.TargetID, cids[jb.c.TargetID], roots[jb.c.TargetID]) {
+			// Pulled out while it was being read. Everything on it looks missing
+			// or broken from here, and none of that is about the copies.
+			gone[jb.c.TargetID] = true
+			rep.Skipped++
+			rep.SkipReason[wentAway]++
+			rep.Errors = append(rep.Errors, fmt.Errorf(
+				"%s went away while it was being checked. What was not finished is not judged", jb.c.TargetID))
+			continue
+		}
+		if res == ledger.VerifyUnknown {
+			rep.Errors = append(rep.Errors, fmt.Errorf("%s on %s was not checked: %w", jb.row.Name, jb.c.TargetID, err))
 			continue
 		}
 		rep.Checked++
@@ -213,6 +232,22 @@ func (p *Pantry) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, 
 	return rep, nil
 }
 
+const wentAway = "on a drive that went away during the check"
+
+// stillThere reports whether a medium that was attached when a pass began still
+// is.
+func (p *Pantry) stillThere(id, cid, root string) bool {
+	if diskGone(root) {
+		return false
+	}
+	if id == p.LocalTargetID {
+		_, err := os.Stat(p.Roots.Manifests)
+		return err == nil
+	}
+	m, err := target.Read(root)
+	return err == nil && m.CID == cid
+}
+
 func (p *Pantry) verifyOne(ctx context.Context, root string, row ledger.Row, c ledger.Presence) (ledger.VerifyResult, string, error) {
 	full, ok := containedJoin(root, c.Path)
 	if !ok {
@@ -233,10 +268,17 @@ func (p *Pantry) verifyOne(ctx context.Context, root string, row ledger.Row, c l
 		if _, err := os.Stat(filepath.Join(full, ".git")); err == nil {
 			full = filepath.Join(full, ".git") // a working copy somebody put there
 		}
-		if err := check(ctx, full); err != nil {
+		err := check(ctx, full)
+		var fault gitdriver.Fault
+		switch {
+		case err == nil:
+			return ledger.VerifyOK, "", nil
+		case errors.As(err, &fault):
 			return ledger.VerifyMismatch, "", err
 		}
-		return ledger.VerifyOK, "", nil
+		// No verdict. It is not recorded, so what the last check that did finish
+		// said still stands.
+		return ledger.VerifyUnknown, "", err
 	}
 	sum, err := checksumOf(full)
 	if err != nil {

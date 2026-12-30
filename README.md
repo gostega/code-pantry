@@ -62,7 +62,9 @@ which settings file is in play. Without either, the base is
 **A download's `url:` is the address of the file itself**, not of the page it is on.
 If a web page comes back, `sync` fails that item and keeps nothing of it. A file
 that is meant to be a page is fine, by its `.html` name. If a server wrongly calls
-a file a page, give the item its `checksum:` and that decides.
+a file a page, give the item its `checksum:` and that decides. It has to be a SHA-256.
+A SHA3-256 looks the same and never matches. Other items carry on after a failure,
+and `sync` still exits with 0.
 
 `./inventory.yaml` is the default; `-inventory <path>` points anywhere else.
 The header of the repository's `inventory.yaml` documents every field.
@@ -357,6 +359,11 @@ good copy back on a drive.
 - **Git mirrors** have no checksum, so `git fsck` checks them. On a drive it is
   done without using that mirror's own git settings, which can name programs to
   run. It needs `git` on this machine.
+- **A mirror that has lost its list of branches and tags is damaged too,** and so is
+  one that relies on another folder for part of its contents. `place` leaves the
+  drive's copy alone when the pantry's own is like that.
+- **"Could not be checked" is not "damaged".** If a drive is pulled out part way, or
+  git can't do the check, `verify` says so, exits with 2 and records nothing.
 
 Not built yet: topping a drive up, the claim audit, `pressure-plan`,
 and the served web UI.
