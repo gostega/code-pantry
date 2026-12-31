@@ -39,7 +39,9 @@ jobs:
     uses: ./.github/workflows/ci.yml
     concurrency:
       group: release-ci-${{ github.ref }}
-      cancel-in-progress: true    # a newer merge contains this one: test that instead
+      # A newer merge contains this one: test that instead. A rerun waits its turn,
+      # since it may be of an older merge than the one being tested.
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
 
   publish:
     needs: ci
@@ -121,10 +123,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$PRERELEASE" = true ] && ! git push origin "refs/tags/$TAG"; then
-            main=$(git ls-remote origin refs/heads/main | cut -f1)
-            if [ -z "$main" ] || [ "$main" = "$GITHUB_SHA" ]; then exit 1; fi
-            echo "No rc for ${GITHUB_SHA:0:7}: a newer merge overtook it, and its rc contains this one." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
+            # Ask what is there: the tag can be taken and only the answer lost.
+            refs=$(git ls-remote origin refs/heads/main "refs/tags/$TAG^{}")
+            main=$(awk '$2 == "refs/heads/main" { print $1 }' <<<"$refs")
+            tagged=$(awk '$2 ~ "^refs/tags/" { print $1 }' <<<"$refs")
+            if [ "$tagged" = "$GITHUB_SHA" ]; then
+              echo "$TAG is there all the same: carrying on."
+            elif [ -n "$tagged" ] || [ -z "$main" ] || [ "$main" = "$GITHUB_SHA" ]; then
+              exit 1
+            else
+              echo "No rc for ${GITHUB_SHA:0:7}: a newer merge overtook it, and its rc contains this one." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
           assets=(dist/code-pantry-linux-amd64 dist/code-pantry-linux-arm64 dist/SHA256SUMS)
           if gh release view "$TAG" >/dev/null 2>&1; then
