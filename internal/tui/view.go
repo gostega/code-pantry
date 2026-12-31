@@ -4,14 +4,29 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/gostega/code-pantry/internal/app"
 	"github.com/gostega/code-pantry/internal/ledger"
 	"github.com/gostega/code-pantry/internal/model"
 )
 
-func (m Model) View() string {
+// View puts the screen on the terminal's alternate one, so that what was there
+// before comes back when the program ends.
+func (m Model) View() tea.View {
+	content := m.screen()
+	// A screen that is too long for the terminal loses its top. Left to itself the
+	// library cuts the bottom off, where the command line and the warnings are.
+	if n := strings.Count(content, "\n") + 1 - m.height; m.height > 0 && n > 0 {
+		content = strings.SplitN(content, "\n", n+1)[n]
+	}
+	v := tea.NewView(content)
+	v.AltScreen = true
+	return v
+}
+
+func (m Model) screen() string {
 	if m.quitting {
 		return ""
 	}

@@ -27,7 +27,7 @@ Boring and reliable on purpose. A pantry, not a sync daemon.
   code-pantry version
   ```
 
-- **From source**, which needs **Go 1.25 or newer** and `make`:
+- **From source**, which needs **Go 1.26 or newer** and `make`:
 
   ```bash
   make build        # writes bin/code-pantry, stamped with its version

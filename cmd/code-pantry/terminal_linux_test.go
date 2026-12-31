@@ -84,8 +84,9 @@ func asks(out string) bool {
 	return strings.Contains(out, "\x1b]11;?") || strings.Contains(out, "\x1b]10;?") || strings.Contains(out, "\x1b[6n")
 }
 
-// The library behind the interactive view asked every terminal for its colours
-// as the program started, and waited five seconds for one that didn't answer.
+// Bubble Tea v1 asked every terminal for its colours as the program started, and
+// waited five seconds for one that didn't answer. v2 asks nothing until the view
+// is opened, and then doesn't wait for the answers.
 func TestNothingAsksTheTerminalAQuestion(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "code-pantry")
@@ -126,8 +127,6 @@ func TestNothingAsksTheTerminalAQuestion(t *testing.T) {
 		if asks(out) {
 			t.Errorf("asked the terminal a question: %.200q", out)
 		}
-		// TERM is "dumb" while the libraries start. If it stayed so, the colours
-		// would be gone.
 		if !strings.Contains(out, "\x1b[38;5;") && !strings.Contains(out, ";38;5;") {
 			t.Errorf("the view has lost its colours: %.400q", out)
 		}

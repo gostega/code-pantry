@@ -6,7 +6,9 @@ import (
 	"os"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/gostega/code-pantry/internal/app"
 )
@@ -35,12 +37,13 @@ func Run(p *app.Pantry, version string) error {
 	if !Interactive() {
 		return ErrNotInteractive
 	}
-	_, err := tea.NewProgram(New(p, version), tea.WithAltScreen()).Run()
+	err := start(New(p, version))
 	if err == nil {
 		// The sign-off, printed onto the ordinary screen after the alternate
 		// one folds away — the way a machine of the era told you it had
 		// stopped, rather than simply going dark.
-		fmt.Println(styMuted.Render("SYSTEM HALTED. THE SHELF KEEPS WHAT YOU GAVE IT."))
+		// Through lipgloss, which leaves out the colours a terminal doesn't have.
+		lipgloss.Println(styMuted.Render("SYSTEM HALTED. THE SHELF KEEPS WHAT YOU GAVE IT."))
 	}
 	return err
 }
@@ -53,7 +56,12 @@ func RunReview(p *app.Pantry, version string) error {
 	}
 	m := New(p, version)
 	m.view = viewReview
-	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
+	return start(m)
+}
+
+func start(m Model) error {
+	paint(colorprofile.Detect(os.Stdout, os.Environ()))
+	_, err := tea.NewProgram(m).Run()
 	return err
 }
 

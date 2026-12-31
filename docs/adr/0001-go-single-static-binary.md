@@ -1,7 +1,8 @@
 # 0001 — Go, one genuinely static binary, no cgo
 
 ## Status
-Accepted — 2026-08-25
+Accepted — 2026-08-25. The floor was 1.25 until 2026-12-31. It was raised because
+1.25 no longer gets security fixes, and Bubble Tea v2 needs 1.26.
 
 ## Context
 code-pantry is a survival utility. The moment it is most needed is the moment the
@@ -19,7 +20,7 @@ not portable across glibc versions and will not run on a musl-based rescue
 environment. "Go produces static binaries" is only true if you keep cgo off.
 
 ## Decision
-Go, floor 1.25. Module `github.com/gostega/code-pantry`.
+Go, floor 1.26. Module `github.com/gostega/code-pantry`.
 
 `CGO_ENABLED=0` on every build path, enforced in the Makefile, not left to the
 environment. SQLite via **`modernc.org/sqlite`**, the pure-Go transpiled port,
