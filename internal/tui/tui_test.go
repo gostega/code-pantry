@@ -361,6 +361,27 @@ func TestSnoozeSuppressesWithoutIgnoring(t *testing.T) {
 	}
 }
 
+// Where the terminal tells keys apart, a held shift and the number pad have names of
+// their own. They still type what is on them.
+func TestShiftAndTheNumberPadStillType(t *testing.T) {
+	p, _ := testPantry(t)
+	m := press(t, loaded(t, p), ":")
+	for _, k := range []tea.KeyPressMsg{
+		{Code: 'a', ShiftedCode: 'A', Text: "A", Mod: tea.ModShift}, {Code: tea.KeySpace, Text: " ", Mod: tea.ModShift},
+		{Code: tea.KeyKp1}, {Code: tea.KeyKpDecimal}, {Code: 'x', Text: "x"}, {Code: tea.KeyBackspace, Mod: tea.ModShift},
+	} {
+		next, _ := m.Update(k)
+		m = next.(Model)
+	}
+	if m.cmdText != "A 1." {
+		t.Errorf("typed %q", m.cmdText)
+	}
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift})
+	if next.(Model).cmdMode {
+		t.Error("enter with shift held does nothing")
+	}
+}
+
 // On a terminal too short for the screen, the last lines are the ones to keep:
 // what is being typed, and what went wrong.
 func TestAShortTerminalKeepsTheCommandLine(t *testing.T) {
@@ -387,7 +408,7 @@ func TestCautionIsNotAlarmInSixteenColours(t *testing.T) {
 		}
 	}
 	for name, sty := range map[string]lipgloss.Style{"caution": styWait, "waiting on you": styBandWaiting} {
-		if got := colorprofile.ANSI.Convert(sty.GetForeground()); got == lipgloss.ANSIColor(9) {
+		if got := colorprofile.ANSI.Convert(sty.GetForeground()); got == ansi.BasicColor(9) {
 			t.Errorf("%s is the red of an alarm", name)
 		}
 	}

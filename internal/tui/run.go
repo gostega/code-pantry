@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 
 	"github.com/gostega/code-pantry/internal/app"
@@ -42,8 +41,9 @@ func Run(p *app.Pantry, version string) error {
 		// The sign-off, printed onto the ordinary screen after the alternate
 		// one folds away — the way a machine of the era told you it had
 		// stopped, rather than simply going dark.
-		// Through lipgloss, which leaves out the colours a terminal doesn't have.
-		lipgloss.Println(styMuted.Render("SYSTEM HALTED. THE SHELF KEEPS WHAT YOU GAVE IT."))
+		// Through this writer, which leaves out the colours the terminal doesn't have.
+		w := colorprofile.Writer{Forward: os.Stdout, Profile: colours()}
+		fmt.Fprintln(&w, styMuted.Render("SYSTEM HALTED. THE SHELF KEEPS WHAT YOU GAVE IT."))
 	}
 	return err
 }
@@ -60,9 +60,19 @@ func RunReview(p *app.Pantry, version string) error {
 }
 
 func start(m Model) error {
-	paint(colorprofile.Detect(os.Stdout, os.Environ()))
-	_, err := tea.NewProgram(m).Run()
+	paint(colours())
+	_, err := tea.NewProgram(m, tea.WithColorProfile(colours())).Run()
 	return err
+}
+
+// colours is how many the terminal has, or none when NO_COLOR is set to anything
+// at all. The library only takes "1" or "true" for an answer.
+func colours() colorprofile.Profile {
+	p := colorprofile.Detect(os.Stdout, os.Environ())
+	if os.Getenv("NO_COLOR") != "" && p > colorprofile.ASCII {
+		return colorprofile.ASCII
+	}
+	return p
 }
 
 // Fragments is `review` with no terminal: every unreviewed discovery,

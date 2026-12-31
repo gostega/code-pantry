@@ -113,6 +113,19 @@ func TestNothingAsksTheTerminalAQuestion(t *testing.T) {
 		}
 	})
 
+	t.Run("without colours", func(t *testing.T) {
+		cmd := exec.Command(bin, "-base", filepath.Join(dir, "pantry"), "-config", filepath.Join(dir, "settings.yaml"),
+			"-inventory", filepath.Join(dir, "none.yaml"))
+		cmd.Env = append(env, "NO_COLOR=yes")
+		term := startOnSilentTerminal(t, cmd)
+		term.shows(t, "READY.")
+		term.f.WriteString("q")
+		term.shows(t, "SYSTEM HALTED")
+		if out := term.String(); strings.Contains(out, "38;5;") {
+			t.Errorf("NO_COLOR is set: %.300q", out)
+		}
+	})
+
 	t.Run("the interactive view", func(t *testing.T) {
 		cmd := exec.Command(bin, "-base", filepath.Join(dir, "pantry"), "-config", filepath.Join(dir, "settings.yaml"),
 			"-inventory", filepath.Join(dir, "none.yaml"))
