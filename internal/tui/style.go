@@ -23,7 +23,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/gostega/code-pantry/internal/model"
+	"github.com/gostega/code-pantry/internal/unasked"
 )
+
+func init() { unasked.Done() }
 
 // The look is PHOSPHOR: P1 green on near-black, the way a real terminal of
 // the era looked because it could look no other way. TASK-31 settles this as
