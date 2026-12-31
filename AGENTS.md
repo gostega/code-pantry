@@ -81,7 +81,7 @@ tool lie on the day it matters.
 
 ## Conventions
 
-- Go 1.25 floor. Module `github.com/gostega/code-pantry`.
+- Go 1.26 floor. Module `github.com/gostega/code-pantry`.
 - **No cgo.** SQLite via `modernc.org/sqlite`. The binary must be genuinely
   static — this is a survival tool. See `docs/adr/0002`.
 - Version stamped at build time from `git describe --tags` via `ldflags -X`.

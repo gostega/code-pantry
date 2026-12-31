@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/gostega/code-pantry/internal/app"
 	"github.com/gostega/code-pantry/internal/ledger"
@@ -277,38 +277,67 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.reload()
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		return m.key(msg)
 	}
 	return m, nil
 }
 
-func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+// keyName is what a key is called here. Where the terminal can tell them apart, the
+// library also names a held shift, and the keys of the number pad by their names.
+// Somebody typing "FOO BAR" may still hold shift at the space.
+func keyName(k tea.KeyPressMsg) string {
+	switch k.Code {
+	case tea.KeyKpDecimal:
+		return "."
+	case tea.KeyKpDivide:
+		return "/"
+	case tea.KeyKpMultiply:
+		return "*"
+	case tea.KeyKpMinus:
+		return "-"
+	case tea.KeyKpPlus:
+		return "+"
+	case tea.KeyKpEqual:
+		return "="
+	case tea.KeyKpComma:
+		return ","
+	}
+	switch s := k.String(); s {
+	case "shift+space", "shift+backspace", "shift+enter", "shift+esc":
+		return strings.TrimPrefix(s, "shift+")
+	default:
+		return s
+	}
+}
+
+func (m Model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := keyName(k)
 	// Modal states first: while a fragment is up or a reason is being typed,
 	// the ordinary keys would be surprising.
 	if m.adopting != "" {
-		switch k.String() {
+		switch key {
 		case "esc", "enter", "q":
 			m.adopting = ""
 		}
 		return m, nil
 	}
 	if m.preview != nil {
-		switch k.String() {
+		switch key {
 		case "esc", "enter", "q":
 			m.preview, m.previewFor = nil, ""
 		}
 		return m, nil
 	}
 	if m.inspecting {
-		switch k.String() {
+		switch key {
 		case "esc", "enter", "q", "v":
 			m.inspecting = false
 		}
 		return m, nil
 	}
 	if m.cmdMode {
-		switch k.String() {
+		switch key {
 		case "esc":
 			m.cmdMode, m.cmdText = false, ""
 		case "enter":
@@ -321,16 +350,16 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.cmdText = m.cmdText[:n-1]
 			}
 		default:
-			if s := k.String(); len(s) == 1 {
-				m.cmdText += s
-			} else if s == "space" {
+			if len(key) == 1 {
+				m.cmdText += key
+			} else if key == "space" {
 				m.cmdText += " "
 			}
 		}
 		return m, nil
 	}
 	if m.ignoring {
-		switch k.String() {
+		switch key {
 		case "esc":
 			m.ignoring, m.ignoreText = false, ""
 		case "enter":
@@ -356,16 +385,16 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.ignoreText = m.ignoreText[:n-1]
 			}
 		default:
-			if s := k.String(); len(s) == 1 {
-				m.ignoreText += s
-			} else if s == "space" {
+			if len(key) == 1 {
+				m.ignoreText += key
+			} else if key == "space" {
 				m.ignoreText += " "
 			}
 		}
 		return m, nil
 	}
 
-	switch k.String() {
+	switch key {
 	case "q", "ctrl+c":
 		m.quitting = true
 		return m, tea.Quit

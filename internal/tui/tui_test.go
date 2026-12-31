@@ -9,7 +9,10 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/gostega/code-pantry/internal/app"
 )
@@ -66,23 +69,26 @@ func loaded(t *testing.T, p *app.Pantry) Model {
 	return m
 }
 
+// shown is the screen as it is read, without its colours.
+func shown(m Model) string { return ansi.Strip(m.View().Content) }
+
 func press(t *testing.T, m Model, keys ...string) Model {
 	t.Helper()
 	for _, k := range keys {
-		var msg tea.KeyMsg
+		var msg tea.KeyPressMsg
 		switch k {
 		case "enter":
-			msg = tea.KeyMsg{Type: tea.KeyEnter}
+			msg.Code = tea.KeyEnter
 		case "esc":
-			msg = tea.KeyMsg{Type: tea.KeyEsc}
+			msg.Code = tea.KeyEscape
 		case "backspace":
-			msg = tea.KeyMsg{Type: tea.KeyBackspace}
+			msg.Code = tea.KeyBackspace
 		case "space":
-			msg = tea.KeyMsg{Type: tea.KeySpace}
+			msg.Code, msg.Text = tea.KeySpace, " "
 		case "down":
-			msg = tea.KeyMsg{Type: tea.KeyDown}
+			msg.Code = tea.KeyDown
 		default:
-			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+			msg.Code, msg.Text = []rune(k)[0], k
 		}
 		next, cmd := m.Update(msg)
 		m = next.(Model)
@@ -265,7 +271,7 @@ func TestAdoptShowsAFragmentAndWritesNothing(t *testing.T) {
 			t.Errorf("the fragment should carry %q:\n%s", want, m.adopting)
 		}
 	}
-	if !strings.Contains(m.View(), "does not write") {
+	if !strings.Contains(shown(m), "does not write") {
 		t.Error("the adopt view should say the tool does not write inventory.yaml")
 	}
 
@@ -355,6 +361,59 @@ func TestSnoozeSuppressesWithoutIgnoring(t *testing.T) {
 	}
 }
 
+// Where the terminal tells keys apart, a held shift and the number pad have names of
+// their own. They still type what is on them.
+func TestShiftAndTheNumberPadStillType(t *testing.T) {
+	p, _ := testPantry(t)
+	m := press(t, loaded(t, p), ":")
+	for _, k := range []tea.KeyPressMsg{
+		{Code: 'a', ShiftedCode: 'A', Text: "A", Mod: tea.ModShift}, {Code: tea.KeySpace, Text: " ", Mod: tea.ModShift},
+		{Code: tea.KeyKp1}, {Code: tea.KeyKpDecimal}, {Code: 'x', Text: "x"}, {Code: tea.KeyBackspace, Mod: tea.ModShift},
+	} {
+		next, _ := m.Update(k)
+		m = next.(Model)
+	}
+	if m.cmdText != "A 1." {
+		t.Errorf("typed %q", m.cmdText)
+	}
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift})
+	if next.(Model).cmdMode {
+		t.Error("enter with shift held does nothing")
+	}
+}
+
+// On a terminal too short for the screen, the last lines are the ones to keep:
+// what is being typed, and what went wrong.
+func TestAShortTerminalKeepsTheCommandLine(t *testing.T) {
+	p, _ := testPantry(t)
+	next, _ := loaded(t, p).Update(tea.WindowSizeMsg{Width: 80, Height: 6})
+	m := press(t, next.(Model), ":", "s", "y", "n")
+	got := shown(m)
+	if n := strings.Count(got, "\n") + 1; n != 6 {
+		t.Errorf("%d lines on a terminal of 6", n)
+	}
+	if !strings.Contains(got, "> syn") {
+		t.Errorf("the command line is off the screen:\n%s", got)
+	}
+}
+
+// A bare Linux console has 16 colours, and left to itself the library shows
+// caution and alarm there in the same red.
+func TestCautionIsNotAlarmInSixteenColours(t *testing.T) {
+	paint(colorprofile.ANSI)
+	defer paint(colorprofile.TrueColor)
+	for name, sty := range map[string]lipgloss.Style{"alarm": styAlarm, "not to be remade": styBandProtect} {
+		if sty.GetForeground() != lipgloss.ANSIColor(9) {
+			t.Errorf("%s is %v, and not red", name, sty.GetForeground())
+		}
+	}
+	for name, sty := range map[string]lipgloss.Style{"caution": styWait, "waiting on you": styBandWaiting} {
+		if got := colorprofile.ANSI.Convert(sty.GetForeground()); got == ansi.BasicColor(9) {
+			t.Errorf("%s is the red of an alarm", name)
+		}
+	}
+}
+
 // The views must render without panicking at any size, including absurd ones —
 // a TUI that crashes on a narrow terminal is a TUI that crashes on a phone
 // SSH session, which is exactly where this might get read.
@@ -366,7 +425,7 @@ func TestEveryViewRenders(t *testing.T) {
 		mm := next.(Model)
 		for _, v := range []string{"1", "2", "3", "4"} {
 			got := press(t, mm, v)
-			if got.View() == "" {
+			if shown(got) == "" {
 				t.Errorf("view %s rendered empty at %dx%d", v, size.Width, size.Height)
 			}
 		}
@@ -392,7 +451,7 @@ func TestMediaScreenDrawsTheSpaceBar(t *testing.T) {
 
 	m := loaded(t, p)
 	m = press(t, m, "2")
-	got := m.View()
+	got := shown(m)
 	for _, want := range []string{"[", "]", "FREE", "SELECTED:"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the media screen should carry %q:\n%s", want, got)
@@ -412,10 +471,10 @@ func TestEnterOnAMediumOpensTheAttachPreview(t *testing.T) {
 	if m.preview == nil {
 		t.Fatal("enter on the media screen should open the attach preview")
 	}
-	if !strings.Contains(m.View(), "ATTACH PREVIEW") {
+	if !strings.Contains(shown(m), "ATTACH PREVIEW") {
 		t.Error("the preview modal should render")
 	}
-	if !strings.Contains(m.View(), "esc to go back") {
+	if !strings.Contains(shown(m), "esc to go back") {
 		t.Error("the preview must say how to leave it")
 	}
 	m = press(t, m, "esc")
@@ -476,7 +535,7 @@ func TestSnoozePeriodIsConfigurable(t *testing.T) {
 	p.Settings.Review.SnoozeDays = 7
 
 	m := loaded(t, p)
-	if !strings.Contains(m.View(), "") { // render sanity
+	if !strings.Contains(shown(m), "") { // render sanity
 		t.Fatal("unreachable")
 	}
 	m = press(t, m, "3", "z")
@@ -515,7 +574,7 @@ func TestViewMetadataShowsTheDiscovery(t *testing.T) {
 	if !m.inspecting {
 		t.Fatal("v should open the metadata view")
 	}
-	got := m.View()
+	got := shown(m)
 	for _, want := range []string{"DISCOVERY —", "PATH", "SIZE", "SHA256", "MEDIUM", "FIRST SEEN"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the metadata view should carry %q", want)
@@ -567,13 +626,13 @@ func TestReviewWithoutATerminalPrintsFragments(t *testing.T) {
 
 func TestAMistakeInTheInventoryIsOnEveryScreen(t *testing.T) {
 	p, _ := testPantry(t)
-	if strings.Contains(loaded(t, p).View(), "MISTAKE") {
+	if strings.Contains(shown(loaded(t, p)), "MISTAKE") {
 		t.Error("there is no mistake yet")
 	}
 	p.Inventory.Assets[0].Recoverability = "not_recoverable_ofline"
 	m := loaded(t, p)
 	for _, key := range []string{"1", "2", "3", "4"} {
-		if m = press(t, m, key); !strings.Contains(m.View(), "1 MISTAKE IN THE INVENTORY") {
+		if m = press(t, m, key); !strings.Contains(shown(m), "1 MISTAKE IN THE INVENTORY") {
 			t.Errorf("screen %s does not say so", key)
 		}
 	}
