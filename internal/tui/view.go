@@ -180,6 +180,8 @@ func (m Model) mediaView() string {
 		}
 		if t.Online {
 			mark, when = styKeep.Render("●"), "HERE NOW"
+		} else if t.AlwaysConnected {
+			mark, when = styAlarm.Render("✗"), "NOT CONNECTED, SINCE "+when
 		}
 		line := fmt.Sprintf("  %-3s %-18s %-24s %s",
 			mark, trunc(t.ID, 18), t.Policy(), when)

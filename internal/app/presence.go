@@ -70,6 +70,9 @@ func (p *Pantry) sweep(only string) (SweepResult, error) {
 			// The pantry itself is covered by Scan, which also does discovery.
 			continue
 		}
+		if v.Marker == nil && v.AlwaysConnected {
+			continue // not a drive in a drawer: Disconnected reports it
+		}
 		if v.Marker == nil {
 			out.Skipped = append(out.Skipped, fmt.Sprintf("%s (not attached — last seen %s)",
 				v.ID, lastSeen(v)))

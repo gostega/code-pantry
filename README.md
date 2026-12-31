@@ -302,6 +302,38 @@ and when it is finished; eject the drive before you unplug it.
 - **To do the same by hand:** `code-pantry attach /media/you/FIELDKIT1`.
 - **To turn it off:** `make uninstall-attach`, or `-mode manual` for one drive.
 
+### A drive that must stay connected
+
+```sh
+code-pantry target set -always-connected /media/you/DESK
+```
+
+An unplugged drive is normally skipped. For a drive that is meant to stay plugged
+in, being gone is a fault, and this says so. **While it isn't connected,** `scan`,
+`status`, `place`, `verify` and `replicate` report it as an error and exit with 2.
+(`place -dry-run` reports it too, and exits with 0.)
+What the ledger has for it is kept, and nothing is fetched again or deleted.
+
+**For an alert on screen** as soon as it goes, on a desktop with systemd:
+
+```sh
+make install
+make install-connected INVENTORY=/srv/pantry/inventory.yaml   # then the commands it prints
+```
+
+- It is noticed at once when the drive is unmounted, or pulled out of a desktop that
+  mounts drives by itself. One that you mounted by hand and then pull out is noticed
+  within 15 minutes. One that is missing when you log in is noticed within a few.
+- **To see that it works,** unmount the drive. If no alert can be shown,
+  `code-pantry connected -notify` says so.
+- The alert stays until you dismiss it, and comes back once a day while the drive is
+  away. Another one says when it is connected again.
+- **If the drive is gone for good,** turn it off by its id:
+  `code-pantry target set -always-connected=false desk`.
+- The setting belongs to this pantry and isn't written on the drive.
+- `code-pantry connected` does the same check by hand. `make uninstall-connected`
+  stops the alerts.
+
 ### When a file has changed
 
 `scan` keeps the checksum it first recorded for a file. When the file's contents

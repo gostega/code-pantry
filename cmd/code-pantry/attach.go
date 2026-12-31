@@ -42,7 +42,7 @@ func cmdAttach(ctx context.Context, p *app.Pantry, m target.Marker, notify bool)
 	id := 0
 	tell := func(urgent bool, title, body string) {
 		if notify {
-			id = tellDesktop(id, urgent, title, body)
+			id, _ = tellDesktop(id, urgent, title, body)
 		}
 	}
 	if err := p.Attach(m); err != nil {
@@ -55,6 +55,7 @@ func cmdAttach(ctx context.Context, p *app.Pantry, m target.Marker, notify bool)
 		return err
 	}
 	fmt.Printf("%s is at %s, mode %s\n", name, m.Root, m.Mode)
+	checkConnectedSoon(p, m.ID)
 
 	switch m.Mode {
 	case target.ModeAuto:
@@ -126,11 +127,11 @@ func outcome(rep app.PlaceReport) string {
 	return strings.Join(parts, ", ")
 }
 
-// tellDesktop shows a notification in place of the one with id replaces, and
-// returns its id. busctl comes with systemd, which is what started us;
+// tellDesktop shows a notification in place of the one with id replaces. It
+// returns its id, and whether a desktop took it. busctl comes with systemd, which is what started us;
 // notify-send is a package that may not be there. A machine with no desktop has
 // the log, so a failure here is not worth a word.
-func tellDesktop(replaces int, urgent bool, title, body string) int {
+func tellDesktop(replaces int, urgent bool, title, body string) (id int, ok bool) {
 	level, stay := "1", "-1"
 	if urgent {
 		level, stay = "2", "0" // until it is dismissed
@@ -145,8 +146,18 @@ func tellDesktop(replaces int, urgent bool, title, body string) int {
 		title, body, "0", "1", "urgency", "y", level, stay).Output()
 	if f := strings.Fields(string(out)); err == nil && len(f) == 2 {
 		if id, err := strconv.Atoi(f[1]); err == nil {
-			return id
+			return id, true
 		}
 	}
-	return replaces
+	return replaces, false
+}
+
+// closeOnDesktop takes a notification down. One that has been dismissed already
+// is an error to the desktop and not to us.
+func closeOnDesktop(id int) {
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	_ = exec.CommandContext(ctx, "busctl", "--user", "call", "--",
+		"org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+		"CloseNotification", "u", strconv.Itoa(id)).Run()
 }

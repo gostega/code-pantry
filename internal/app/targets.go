@@ -120,6 +120,9 @@ type AddTargetOptions struct {
 	// armed.
 	MediumKind target.MediumKind
 	Location   string
+
+	// AlwaysConnected is kept in the ledger and not in the marker.
+	AlwaysConnected bool
 }
 
 // AddTarget writes a marker to a medium and registers it.
@@ -148,7 +151,7 @@ func (p *Pantry) AddTarget(root string, opts AddTargetOptions) (target.Marker, e
 		}
 		return existing, fmt.Errorf("%s is already target %q — its remembered path is now up to date, "+
 			"and nothing else was changed. To change what it takes, use: code-pantry target set %s -where …",
-			root, existing.ID, root)
+			root, existing.ID, ShellQuote(root))
 	} else if !errors.Is(err, target.ErrNoMarker) {
 		return m, err
 	}
@@ -190,7 +193,10 @@ func (p *Pantry) AddTarget(root string, opts AddTargetOptions) (target.Marker, e
 		return m, err
 	}
 	m.Root = root
-	return m, p.RegisterTarget(m)
+	if err := p.RegisterTarget(m); err != nil || !opts.AlwaysConnected {
+		return m, err
+	}
+	return m, p.SetAlwaysConnected(m.ID, true)
 }
 
 // RegisterTarget records a medium in the ledger, refusing an id that belongs to
@@ -274,10 +280,17 @@ type TargetChange struct {
 	Location     *string
 	CapacityHint *string
 	Reserve      *string
+
+	// AlwaysConnected is not part of the marker, and is all that can be changed
+	// while the medium is away.
+	AlwaysConnected *bool
 }
 
 // Empty reports whether the change would change nothing.
-func (c TargetChange) Empty() bool {
+func (c TargetChange) Empty() bool { return c.AlwaysConnected == nil && c.MarkerUntouched() }
+
+// MarkerUntouched reports whether nothing on the medium itself would change.
+func (c TargetChange) MarkerUntouched() bool {
 	return c.Label == nil && c.Mode == nil && c.Fill == nil && c.MirrorPolicy == nil &&
 		c.Labels == nil && c.Where == nil && c.MediumKind == nil && c.Location == nil &&
 		c.CapacityHint == nil && c.Reserve == nil
@@ -330,22 +343,36 @@ func (c TargetChange) Apply(m target.Marker) target.Marker {
 func (p *Pantry) SetTarget(root string, c TargetChange) (before, after target.Marker, err error) {
 	before, err = target.Read(root)
 	if errors.Is(err, target.ErrNoMarker) {
-		return before, before, fmt.Errorf("%s is not a target yet — use: code-pantry target add %s", root, root)
+		return before, before, fmt.Errorf("%s is not a target yet — use: code-pantry target add %s", root, ShellQuote(root))
 	}
 	if err != nil {
 		return before, before, err
 	}
 	if c.Empty() {
 		return before, before, errors.New("target set changes nothing without at least one of " +
-			"-label -mode -fill -mirror -accepts -where -medium -location -capacity -reserve")
+			"-label -mode -fill -mirror -accepts -where -medium -location -capacity -reserve -always-connected")
 	}
-	after = c.Apply(before)
-	if err := target.Update(root, after); err != nil {
-		return before, before, err
+	after = before
+	if !c.MarkerUntouched() {
+		if err := target.Update(root, c.Apply(before)); err != nil {
+			return before, before, err
+		}
+		if after, err = target.Read(root); err != nil {
+			return before, after, err
+		}
 	}
-	after, err = target.Read(root)
-	if err != nil {
+	if err := p.RegisterTarget(after); err != nil || c.AlwaysConnected == nil {
 		return before, after, err
 	}
-	return before, after, p.RegisterTarget(after)
+	return before, after, p.SetAlwaysConnected(after.ID, *c.AlwaysConnected)
+}
+
+// ShellQuote makes a path one word of a command somebody will paste.
+func ShellQuote(s string) string {
+	if !strings.ContainsFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+:@%", r))
+	}) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

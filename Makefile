@@ -32,7 +32,8 @@ PANTRY  ?=
 
 .PHONY: build test run release fmt vet clean check-cgo dev-publish dev-publish-stop \
         backlog-publish backlog-publish-stop changelog check-port \
-        install uninstall install-timer uninstall-timer install-attach uninstall-attach stage check-stamp
+        install uninstall install-timer uninstall-timer install-attach uninstall-attach \
+        install-connected uninstall-connected stage check-stamp
 
 build:
 	$(GOFLAGS) go build -ldflags "$(LDFLAGS)" -o bin/$(APP) ./cmd/$(APP)
@@ -120,6 +121,13 @@ install-attach:
 
 uninstall-attach:
 	@bash scripts/install-attach.sh uninstall
+
+# An alert when a drive that should always be connected is not. No root.
+install-connected:
+	@bash scripts/install-connected.sh install "$(DESTDIR)$(BINDIR)/$(APP)" "$(INVENTORY)" "$(SETTINGS)"
+
+uninstall-connected:
+	@bash scripts/install-connected.sh uninstall
 
 clean:
 	rm -rf bin dist

@@ -50,7 +50,8 @@ Commands:
   target add   make a medium part of the pantry (writes its marker)
   target set   change what an existing target takes: any of -label -mode
                -fill -mirror -accepts -where -medium -location -capacity
-               -reserve; a flag given as "" clears that field
+               -reserve; a flag given as "" clears that field.
+               -always-connected works by the drive's id too, while it is away
   target show  what a medium says about itself
   drift        uses of superseded field names in inventory.yaml
   forget       remove an item the inventory no longer lists from the ledger,
@@ -65,6 +66,8 @@ Commands:
                arranges: a drive in mode auto is filled, one in mode prompt
                says what it lacks, and the rest are left alone. Takes a folder or a
                device. A drive with no marker is passed over
+  connected    check the drives set to be always connected, and nothing else.
+               'make install-connected' runs it, and shows an alert when one goes
   verify       re-read what is on the shelf and check it against the ledger
   replicate    write the ledger snapshot onto attached media (the catalogue,
                not the items)
@@ -90,11 +93,13 @@ Flags:
                "x" in labels, && || ! and parentheses
   -medium      what the drive IS: usb | hdd | ssd | optical | tape | paper | …
   -location    where it normally lives, so copies can be spread across places
+  -always-connected   this drive should stay plugged in: when it isn't, that is an
+               error and not a drive in a drawer. =false turns it off
   -yes         skip the confirmation for target add, target set and forget
   -paths       with place -id: print only that medium's planned paths
   -dry-run     with place: print the plan and change no medium
   -accept      with scan: this item's changed bytes are the right ones
-  -notify      with attach: say on the desktop how it is going
+  -notify      with attach and connected: say on the desktop how it is going
   -deep        with verify: check everything, ignoring tiers and the hash limit
 
 A medium with no .code-pantry-target marker is never written to. That is the
@@ -141,7 +146,8 @@ func run() error {
 		dryRun    = flag.Bool("dry-run", false, "with place: print the plan and change no medium")
 		paths     = flag.Bool("paths", false, "with place and -id: print only the planned paths for that medium")
 		accept    = flag.String("accept", "", "with scan: record this item's changed bytes as the right ones")
-		notify    = flag.Bool("notify", false, "with attach: say on the desktop how it is going")
+		notify    = flag.Bool("notify", false, "with attach and connected: say on the desktop how it is going")
+		always    = flag.Bool("always-connected", false, "with target add and set: this medium should stay plugged in")
 		deep      = flag.Bool("deep", false, "verify everything, ignoring the tier schedule and hash limit")
 	)
 	// A mistyped flag gets one line, not the whole usage text with the reason
@@ -233,6 +239,9 @@ func run() error {
 		if cmd == "attach" && *notify {
 			tellDesktop(0, true, mediumName(attached)+" was not filled", err.Error())
 		}
+		if cmd == "connected" && *notify {
+			alertUnchecked(err)
+		}
 		return err
 	}
 	defer p.Close()
@@ -286,6 +295,8 @@ func run() error {
 		return cmdPlace(ctx, p, *dryRun, *paths, *targetID)
 	case "attach":
 		return cmdAttach(ctx, p, attached, *notify)
+	case "connected":
+		return cmdConnected(p, *notify)
 	case "replicate":
 		return cmdReplicate(p)
 	case "forget":
@@ -307,6 +318,8 @@ func run() error {
 				Location:     *location,
 				CapacityHint: *capacity,
 				Reserve:      *reserve,
+
+				AlwaysConnected: *always,
 			}, *assumeYes)
 		case "set":
 			return cmdTargetSet(p, arg(2), targetChangeFromFlags(), *assumeYes)
@@ -400,7 +413,7 @@ func cmdStatus(p *app.Pantry) error {
 	render.TargetDeficits(os.Stdout, wants)
 
 	printConfig(os.Stdout, p)
-	return p.Flush()
+	return flushAndReport(p, "", true)
 }
 
 // printConfig says which settings file is in play, and which pantry. Silence
@@ -482,12 +495,29 @@ func cmdScan(p *app.Pantry, accept string) error {
 	printDiscoveries(res)
 	changed := append(res.Changed, sw.Changed...)
 	printChanged(p, changed)
-	if err := p.Flush(); err != nil {
+	if err := flushAndReport(p, "", len(changed) == 0); err != nil {
 		return err
 	}
 	if len(changed) > 0 {
 		// As with verify: this usually runs under a timer, and a unit that
 		// failed is seen where a line in its log is not.
+		os.Exit(2)
+	}
+	return nil
+}
+
+// flushAndReport ends a run that has looked at the drives. A drive that should be
+// connected and isn't makes it exit 2, unless the caller has more to say first
+// and will do that itself.
+func flushAndReport(p *app.Pantry, only string, exit bool) error {
+	if err := p.Flush(); err != nil {
+		return err
+	}
+	gone, err := reportDisconnected(p, only)
+	if err != nil {
+		return err
+	}
+	if gone && exit {
 		os.Exit(2)
 	}
 	return nil

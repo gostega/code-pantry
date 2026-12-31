@@ -285,6 +285,8 @@ func Targets(w io.Writer, views []TargetRow) {
 		if v.Online {
 			mark = "●"
 			when = "here now"
+		} else if v.Always {
+			mark = "✗"
 		}
 		fmt.Fprintf(w, "  %-3s %-20s %-24s %-28s %s\n", mark, v.ID, truncate(v.Label, 24), v.Policy, when)
 		if v.Root != "" {
@@ -292,6 +294,11 @@ func Targets(w io.Writer, views []TargetRow) {
 		}
 		if v.Err != "" {
 			fmt.Fprintf(w, "      ! %s\n", v.Err)
+		}
+		if v.Always && v.Online {
+			fmt.Fprintln(w, "      always connected")
+		} else if v.Always {
+			fmt.Fprintln(w, "      NOT CONNECTED, and it should always be")
 		}
 	}
 	fmt.Fprintln(w)
@@ -308,6 +315,8 @@ type TargetRow struct {
 	LastSeen string
 	Online   bool
 	Err      string
+	// Always is a medium that is meant to stay connected.
+	Always bool
 }
 
 func plural(n int) string {

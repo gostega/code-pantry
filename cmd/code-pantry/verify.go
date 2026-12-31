@@ -72,14 +72,14 @@ func cmdVerify(ctx context.Context, p *app.Pantry, deep bool, item string) error
 	if len(rep.Bad) == 0 {
 		fmt.Println()
 		if rep.Interrupted {
-			if err := p.Flush(); err != nil {
+			if err := flushAndReport(p, "", false); err != nil {
 				return err
 			}
 			os.Exit(130)
 		}
 		if len(rep.Errors) > 0 {
 			fmt.Println("What could be checked matches what the ledger recorded.")
-			if err := p.Flush(); err != nil {
+			if err := flushAndReport(p, "", false); err != nil {
 				return err
 			}
 			os.Exit(2)
@@ -88,7 +88,7 @@ func cmdVerify(ctx context.Context, p *app.Pantry, deep bool, item string) error
 		} else {
 			fmt.Println("Everything checked matches what the ledger recorded.")
 		}
-		return p.Flush()
+		return flushAndReport(p, "", true)
 	}
 
 	// Loud, and deliberately not a one-liner. This is the output that means
@@ -118,7 +118,7 @@ func cmdVerify(ctx context.Context, p *app.Pantry, deep bool, item string) error
 	fmt.Println("  be: the ledger keeps what it recorded, because the disagreement is the")
 	fmt.Println("  information. Check whether another medium holds a good copy —")
 	fmt.Println("  `code-pantry status` shows where else each item lives.")
-	if err := p.Flush(); err != nil {
+	if err := flushAndReport(p, "", false); err != nil {
 		return err
 	}
 	// A non-zero exit so a timer or a CI step notices. The report above is for

@@ -106,12 +106,14 @@ func (p *Pantry) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, 
 		return rep, err
 	}
 	roots := map[string]string{p.LocalTargetID: p.Settings.Base}
+	away := map[string]bool{}
 	cids := map[string]string{}
 	for _, v := range views {
 		if v.Marker != nil {
 			roots[v.ID] = v.Marker.Root
 			cids[v.ID] = v.Marker.CID
 		}
+		away[v.ID] = v.Marker == nil && v.AlwaysConnected
 	}
 
 	now := time.Now().UTC()
@@ -132,7 +134,11 @@ func (p *Pantry) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, 
 				// everywhere else: absent is not missing, and a copy we cannot
 				// look at is not a copy we have lost.
 				rep.Skipped++
-				rep.SkipReason["medium not attached"]++
+				if away[c.TargetID] {
+					rep.SkipReason["on a drive that should be connected, and is not"]++
+				} else {
+					rep.SkipReason["medium not attached"]++
+				}
 				continue
 			}
 			mirror := r.Driver == model.DriverGit

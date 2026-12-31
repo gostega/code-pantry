@@ -219,6 +219,7 @@ func migrate(db *sql.DB) error {
 		// When place last left nothing missing on the medium. Not the date its
 		// catalogue was written, which every scan moves on (GitHub issue 1).
 		{"targets", "filled_at", "TEXT NOT NULL DEFAULT ''"},
+		{"targets", "always_connected", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		has, err := hasColumn(db, m.table, m.column)
 		if err != nil {
@@ -560,6 +561,12 @@ type Target struct {
 	// FilledAt is when place last finished with everything the plan wanted on
 	// the medium being on it. Zero means it never has.
 	FilledAt time.Time
+
+	// AlwaysConnected is a decision and not a finding: this medium is meant to
+	// stay plugged in to the machine this ledger belongs to. It is here and not
+	// in the marker because it only matters when the marker cannot be read
+	// (ADR-0012).
+	AlwaysConnected bool
 }
 
 // Targets returns every medium the ledger has ever seen, ordered by id.
@@ -569,7 +576,7 @@ type Target struct {
 // currently mounted would answer a question nobody asked.
 func (s *Store) Targets() ([]Target, error) {
 	rows, err := s.db.Query(`SELECT cid,id,label,root,online,last_seen,
-       capacity_bytes,free_bytes,space_seen,filled_at FROM targets ORDER BY id`)
+       capacity_bytes,free_bytes,space_seen,filled_at,always_connected FROM targets ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -580,7 +587,7 @@ func (s *Store) Targets() ([]Target, error) {
 		var online int
 		var seen, spaceSeen, filled string
 		if err := rows.Scan(&t.CID, &t.ID, &t.Label, &t.Root, &online, &seen,
-			&t.CapacityBytes, &t.FreeBytes, &spaceSeen, &filled); err != nil {
+			&t.CapacityBytes, &t.FreeBytes, &spaceSeen, &filled, &t.AlwaysConnected); err != nil {
 			return nil, err
 		}
 		if filled != "" {
@@ -612,15 +619,21 @@ func (s *Store) RecordFilled(id string, when time.Time) error {
 	return err
 }
 
+// SetAlwaysConnected says whether a medium is meant to stay plugged in.
+func (s *Store) SetAlwaysConnected(id string, on bool) error {
+	_, err := s.db.Exec(`UPDATE targets SET always_connected=? WHERE id=?`, on, id)
+	return err
+}
+
 // TargetByID looks a medium up by the id in its marker file.
 func (s *Store) TargetByID(id string) (Target, bool, error) {
 	var t Target
 	var online int
 	var seen, spaceSeen, filled string
 	err := s.db.QueryRow(`SELECT cid,id,label,root,online,last_seen,
-       capacity_bytes,free_bytes,space_seen,filled_at FROM targets WHERE id=?`, id).
+       capacity_bytes,free_bytes,space_seen,filled_at,always_connected FROM targets WHERE id=?`, id).
 		Scan(&t.CID, &t.ID, &t.Label, &t.Root, &online, &seen,
-			&t.CapacityBytes, &t.FreeBytes, &spaceSeen, &filled)
+			&t.CapacityBytes, &t.FreeBytes, &spaceSeen, &filled, &t.AlwaysConnected)
 	if err == sql.ErrNoRows {
 		return t, false, nil
 	}

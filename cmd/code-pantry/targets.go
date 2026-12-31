@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/gostega/code-pantry/internal/app"
@@ -26,6 +27,7 @@ func cmdTargets(p *app.Pantry) error {
 			Root:     v.Root,
 			Policy:   v.Policy(),
 			Online:   v.Online,
+			Always:   v.AlwaysConnected,
 			LastSeen: "never",
 		}
 		if !v.LastSeen.IsZero() {
@@ -90,7 +92,7 @@ func cmdTargetShow(p *app.Pantry, root string) error {
 	}
 	if len(m.Accepts.Labels) == 0 && m.Accepts.Where == "" {
 		fmt.Println("  takes         nothing by policy — only items that pin it by id.")
-		fmt.Println("                code-pantry target set " + root + " -where '…'   to change that")
+		fmt.Println("                code-pantry target set " + app.ShellQuote(root) + " -where '…'   to change that")
 	}
 	if m.Armed() {
 		fmt.Println()
@@ -111,7 +113,18 @@ func cmdTargetAdd(p *app.Pantry, root string, opts app.AddTargetOptions, assumeY
 	}
 	// A medium that is already a target only has its path refreshed, which
 	// changes nothing on it, so there is nothing to confirm.
-	_, readErr := target.Read(root)
+	existing, readErr := target.Read(root)
+	if readErr == nil && (opts.ID == "" || opts.ID == existing.ID) && targetChangeFromFlags().MarkerUntouched() {
+		if err := p.RegisterTarget(existing); err != nil {
+			return err
+		}
+		fmt.Printf("%s is target %q, and the pantry now looks for it here. Nothing on it was changed.\n", root, existing.ID)
+		if on := targetChangeFromFlags().AlwaysConnected; on != nil {
+			return setAlwaysConnected(p, existing.ID, *on)
+		}
+		checkConnectedSoon(p, existing.ID)
+		return p.Flush()
+	}
 	if !assumeYes && errors.Is(readErr, target.ErrNoMarker) {
 		ok, err := confirmTarget(root, opts)
 		if err != nil {
@@ -129,6 +142,11 @@ func cmdTargetAdd(p *app.Pantry, root string, opts app.AddTargetOptions, assumeY
 	fmt.Printf("%s is now target %q\n", root, m.ID)
 	fmt.Printf("  wrote %s\n", target.MarkerPath(root))
 	fmt.Printf("  cid %s — this medium keeps that identity wherever it is mounted\n", m.CID)
+	if opts.AlwaysConnected {
+		if err := setAlwaysConnected(p, m.ID, true); err != nil {
+			return err
+		}
+	}
 	if m.Armed() {
 		fmt.Println()
 		fmt.Println("  ARMED. Whenever it is filled, it deletes anything policy does not call")
@@ -219,7 +237,7 @@ func cmdReplicate(p *app.Pantry) error {
 	if !reportReplication(p) {
 		return nil
 	}
-	return p.Flush()
+	return flushAndReport(p, "", true)
 }
 
 // reportReplication writes the snapshot onto attached replicas and says what it
@@ -277,9 +295,30 @@ func targetChangeFromFlags() app.TargetChange {
 			c.CapacityHint = &v
 		case "reserve":
 			c.Reserve = &v
+		case "always-connected":
+			on := v == "true"
+			c.AlwaysConnected = &on
 		}
 	})
 	return c
+}
+
+// lastSeenAt is the id of the drive the pantry remembers at a path, or "".
+func lastSeenAt(p *app.Pantry, root string) string {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return ""
+	}
+	all, err := p.Store.Targets()
+	if err != nil {
+		return ""
+	}
+	for _, t := range all {
+		if t.Root == root && t.ID != p.LocalTargetID {
+			return t.ID
+		}
+	}
+	return ""
 }
 
 // cmdTargetSet changes what an existing target takes.
@@ -292,14 +331,44 @@ func cmdTargetSet(p *app.Pantry, root string, c app.TargetChange, assumeYes bool
 		return errors.New("target set needs a path: code-pantry target set /media/you/DRIVE -where 'group == crews'")
 	}
 	before, err := target.Read(root)
+	if err != nil {
+		// By its id, which is all there is when the drive is away.
+		known, found, lookErr := p.Store.TargetByID(root)
+		switch {
+		case lookErr != nil:
+			return lookErr
+		case found && c.AlwaysConnected != nil && c.MarkerUntouched():
+			return setAlwaysConnected(p, known.ID, *c.AlwaysConnected)
+		case found:
+			root = known.Root
+			if before, err = target.Read(root); err == nil && before.CID != known.CID {
+				err = target.ErrNoMarker
+			}
+			if errors.Is(err, target.ErrNoMarker) {
+				return fmt.Errorf("%s is not attached, and what it takes is written on the drive itself. "+
+					"Only -always-connected can be changed while it is away", known.ID)
+			}
+		}
+	}
 	if errors.Is(err, target.ErrNoMarker) {
-		return fmt.Errorf("%s is not a target yet — use: code-pantry target add %s", root, root)
+		if id := lastSeenAt(p, root); id != "" {
+			return fmt.Errorf("%s is not at %s now. While it is away, use its id, and only -always-connected "+
+				"can be changed: code-pantry target set -always-connected=false %s", id, root, id)
+		}
+		return fmt.Errorf("%s is not a target yet — use: code-pantry target add %s", root, app.ShellQuote(root))
 	}
 	if err != nil {
 		return err
 	}
 	after := c.Apply(before)
 	changes := markerDiff(before, after)
+	if len(changes) == 0 && c.AlwaysConnected != nil {
+		// The setting is kept by id, so this has to be the drive that has the id.
+		if err := p.RegisterTarget(before); err != nil {
+			return err
+		}
+		return setAlwaysConnected(p, before.ID, *c.AlwaysConnected)
+	}
 	if len(changes) == 0 {
 		fmt.Printf("%s (target %q): nothing to change.\n", root, before.ID)
 		return nil
@@ -337,6 +406,11 @@ func cmdTargetSet(p *app.Pantry, root string, c app.TargetChange, assumeYes bool
 		fmt.Println("  " + l)
 	}
 	fmt.Printf("  wrote %s\n", target.MarkerPath(root))
+	if c.AlwaysConnected != nil {
+		if err := setAlwaysConnected(p, now.ID, *c.AlwaysConnected); err != nil {
+			return err
+		}
+	}
 	if now.Armed() && !before.Armed() {
 		fmt.Println()
 		fmt.Println("  ARMED. Whenever it is filled, it deletes anything policy does not call")
