@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -121,7 +122,7 @@ func TestNothingAsksTheTerminalAQuestion(t *testing.T) {
 		term.shows(t, "READY.")
 		term.f.WriteString("q")
 		term.shows(t, "SYSTEM HALTED")
-		if out := term.String(); strings.Contains(out, "38;5;") {
+		if out := term.String(); regexp.MustCompile(`\x1b\[([0-9;]*;)?([34]8;[25];|[349][0-7]m|10[0-7]m|[349][0-7];)`).MatchString(out) {
 			t.Errorf("NO_COLOR is set: %.300q", out)
 		}
 	})
