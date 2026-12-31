@@ -122,7 +122,7 @@ func TestNothingAsksTheTerminalAQuestion(t *testing.T) {
 		term.shows(t, "READY.")
 		term.f.WriteString("q")
 		term.shows(t, "SYSTEM HALTED")
-		if out := term.String(); regexp.MustCompile(`\x1b\[([0-9;]*;)?([34]8;[25];|[349][0-7]m|10[0-7]m|[349][0-7];)`).MatchString(out) {
+		if out := term.String(); regexp.MustCompile(`\x1b\[([0-9;]*;)?([34]8;[25];[0-9]+|([349]|10)[0-7])(;[0-9;]*)?m`).MatchString(out) {
 			t.Errorf("NO_COLOR is set: %.300q", out)
 		}
 	})
