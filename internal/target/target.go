@@ -343,9 +343,10 @@ func (m *Marker) Validate() error {
 			return fmt.Errorf("target %q: accepts.labels contains an empty or unprintable label", m.ID)
 		}
 	}
+	// Last, so that a marker with this error has nothing else wrong with it.
 	r, err := rule.Parse(m.Accepts.Where)
 	if err != nil {
-		return fmt.Errorf("target %q: %w", m.ID, err)
+		return ruleError{fmt.Errorf("target %q: %w", m.ID, err)}
 	}
 	m.rule = r
 	return nil
@@ -468,11 +469,31 @@ func parse(b []byte, err error, root string) (Marker, error) {
 	if err := dec.Decode(&m); err != nil {
 		return m, fmt.Errorf("%s: %w", MarkerPath(root), err)
 	}
+	m.Root = root
 	if err := m.Validate(); err != nil {
+		if errors.As(err, new(ruleError)) {
+			return m, fmt.Errorf("%s: %w. Nothing is written to it or removed from it until that is put right: "+
+				"code-pantry target set '%s' -where '…'", MarkerPath(root), err, root)
+		}
 		return m, fmt.Errorf("%s: %w", MarkerPath(root), err)
 	}
-	m.Root = root
 	return m, nil
+}
+
+// ruleError is a rule that cannot be read, in a marker that is otherwise sound.
+type ruleError struct{ error }
+
+func (e ruleError) Unwrap() error { return e.error }
+
+// ReadToChange is Read for a marker that is about to be given another policy. A
+// rule that cannot be read is no error here, or there would be no way to replace
+// it. Whatever is written in the end is checked in full.
+func ReadToChange(root string) (Marker, error) {
+	m, err := Read(root)
+	if errors.As(err, new(ruleError)) {
+		err = nil
+	}
+	return m, err
 }
 
 // Require returns the marker for a medium about to be written to, or an error.
@@ -540,7 +561,7 @@ func Write(root string, m Marker) error {
 // become a target" is not a thing a later write gets to revise. Everything else
 // — policy, labels, rules — is the caller's to change, which is the point.
 func Update(root string, m Marker) error {
-	existing, err := Read(root)
+	existing, err := ReadToChange(root)
 	if err != nil {
 		return err
 	}

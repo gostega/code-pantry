@@ -330,7 +330,7 @@ func cmdTargetSet(p *app.Pantry, root string, c app.TargetChange, assumeYes bool
 	if root == "" {
 		return errors.New("target set needs a path: code-pantry target set /media/you/DRIVE -where 'group == crews'")
 	}
-	before, err := target.Read(root)
+	before, err := target.ReadToChange(root)
 	if err != nil {
 		// By its id, which is all there is when the drive is away.
 		known, found, lookErr := p.Store.TargetByID(root)
@@ -341,7 +341,7 @@ func cmdTargetSet(p *app.Pantry, root string, c app.TargetChange, assumeYes bool
 			return setAlwaysConnected(p, known.ID, *c.AlwaysConnected)
 		case found:
 			root = known.Root
-			if before, err = target.Read(root); err == nil && before.CID != known.CID {
+			if before, err = target.ReadToChange(root); err == nil && before.CID != known.CID {
 				err = target.ErrNoMarker
 			}
 			if errors.Is(err, target.ErrNoMarker) {
@@ -361,6 +361,11 @@ func cmdTargetSet(p *app.Pantry, root string, c app.TargetChange, assumeYes bool
 		return err
 	}
 	after := c.Apply(before)
+	if checked := after; !c.MarkerUntouched() {
+		if err := checked.Validate(); err != nil {
+			return err
+		}
+	}
 	changes := markerDiff(before, after)
 	if len(changes) == 0 && c.AlwaysConnected != nil {
 		// The setting is kept by id, so this has to be the drive that has the id.

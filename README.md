@@ -171,7 +171,9 @@ code-pantry -where '' target set /media/you/FIELDKIT1     # clear the rule again
 - `-where` is a rule over these fields: `recoverability`, `bootstrap_role`,
   `kind`, `class`, `storage_class`, `size`, `name`, `group`, `priority`,
   `labels`. Write it with `==`, `!=`, `<`, `<=`, `>`, `>=`, `"x" in labels`,
-  `&&`, `||`, `!` and parentheses. Sizes take units: `size < 1G`.
+  `&&`, `||`, `!` and parentheses. Sizes take units: `size < 1G`. A misspelt
+  field or value is refused. If a drive already has such a rule, nothing is
+  copied to it or removed from it until you set the rule again.
 - **For a master drive that takes everything:** `-where 'size >= 0'`. There is no
   label called `all`.
 - An item can also name drives itself with `pin: [fieldkit1]`.

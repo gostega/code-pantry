@@ -257,7 +257,7 @@ things.
 
 **The `where` language is deliberately tiny.** Comparisons (`==`, `!=`, `<`,
 `<=`, `>`, `>=`) over a closed set of fields — `recoverability`,
-`bootstrap_role`, `kind`, `class`, `size`, `name`, `group`, `priority`,
+`bootstrap_role`, `kind`, `class`, `storage_class`, `size`, `name`, `group`, `priority`,
 `labels` — joined with `&&`, `||`, `!` and parentheses, plus
 `"label" in labels`. Sizes take suffixes: `5G`, `100M`, `8 GiB`.
 `recoverability` and `bootstrap_role` compare by **severity, not spelling**, so
@@ -269,7 +269,9 @@ deliberate: this is a file a stranger may have to read off a drive.
 **A rule that will not parse is an error when the marker is read**, not a rule
 that matches nothing. Silently matching nothing would leave a medium looking
 configured and discovered empty on the day it was needed. An unknown field name
-and a misspelled enum value are both refused for the same reason.
+and a value the field can never have, such as `kind == isoo` or `size < big`, are
+refused for the same reason. A drive that already has such a rule is not written
+to, and nothing is removed from it, until `target set -where` replaces the rule.
 
 **`copies: N` is a minimum that is checked, not a chooser.** An item goes to
 every medium whose policy accepts it plus every medium it is pinned to; if that
