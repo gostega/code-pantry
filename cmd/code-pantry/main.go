@@ -256,6 +256,7 @@ func run() (err error) {
 			tellDesktop(0, true, mediumName(attached)+" was not filled", err.Error())
 		}
 		if cmd == "connected" && *notify {
+			defer lockAlerts()()
 			alertUnchecked(err)
 		}
 		return err

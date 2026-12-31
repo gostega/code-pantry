@@ -4,10 +4,37 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/gostega/code-pantry/internal/app"
 )
+
+// A pantry that opens and then can't be read is not being checked either.
+func TestAnAlertWhenTheLedgerCannotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	base, log := filepath.Join(dir, "pantry"), filepath.Join(dir, "log")
+	os.MkdirAll(base, 0o755)
+	inv := filepath.Join(dir, "inventory.yaml")
+	os.WriteFile(inv, []byte("assets: []\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "busctl"), []byte("#!/bin/sh\necho \"$*\" >> "+log+"\necho 'u 1'\n"), 0o755)
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(dir, "run"))
+	p, err := app.Open(app.Options{ConfigPath: filepath.Join(dir, "settings.yaml"), InventoryPath: inv, Base: base, CreateDirs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+	if err := cmdConnected(p, true); err == nil {
+		t.Fatal("a closed ledger was read")
+	}
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "cannot check its drives") {
+		t.Errorf("nothing on the screen: %q", b)
+	}
+}
 
 // The command as systemd runs it, with a stand-in for the desktop.
 func TestTheAlertForADriveThatShouldBeConnected(t *testing.T) {
@@ -16,8 +43,9 @@ func TestTheAlertForADriveThatShouldBeConnected(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	fake, log := filepath.Join(dir, "path"), filepath.Join(dir, "log")
+	fake, log, screen := filepath.Join(dir, "path"), filepath.Join(dir, "log"), filepath.Join(dir, "screen")
 	os.Mkdir(fake, 0o755)
+	os.Mkdir(screen, 0o755)
 	script := func(name, body string) {
 		if err := os.WriteFile(filepath.Join(fake, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 			t.Fatal(err)
@@ -25,11 +53,36 @@ func TestTheAlertForADriveThatShouldBeConnected(t *testing.T) {
 	}
 	desktop := func(up bool) {
 		if up {
-			script("busctl", `printf '%s|' "$@" >> `+log+"\necho >> "+log+"\necho 'u 7'\n")
+			// It gives each new notification an id of its own, and keeps what is on
+			// the screen in a folder.
+			script("busctl", `up=`+screen+`
+{ printf '%s|' "$@"; echo; } >> `+log+`
+if [ "$7" = CloseNotification ]; then rm "$up/$9/title"; exit; fi
+id=${10}
+if [ "$id" = 0 ]; then
+  sleep 0.1
+  id=1; while ! mkdir "$up/$id" 2>/dev/null; do id=$((id+1)); done
+fi
+echo "${12}" > "$up/$id/title"
+echo "u $id"
+`)
 		} else {
 			script("busctl", "exit 1\n")
 		}
 	}
+	onScreen := func(want ...string) {
+		t.Helper()
+		files, _ := filepath.Glob(filepath.Join(screen, "*", "title"))
+		var got []string
+		for _, f := range files {
+			b, _ := os.ReadFile(f)
+			got = append(got, strings.TrimSpace(string(b)))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("on the screen: %q, want %q", got, want)
+		}
+	}
+	const gone, back, off = "Desk disk is not connected", "Desk disk is connected again", "Desk disk no longer has to be connected"
 	script("systemctl", "exit 1\n") // no units on this machine
 	run := filepath.Join(dir, "run")
 	os.Mkdir(run, 0o700)
@@ -87,9 +140,10 @@ func TestTheAlertForADriveThatShouldBeConnected(t *testing.T) {
 	cp(2, "connected", "-notify")
 	desktop(true)
 	cp(2, "connected", "-notify")
-	if a := alerts(); len(a) != 2 || !strings.Contains(a[0], "|Notify|") || !strings.Contains(a[1], "|CloseNotification|u|7|") {
+	if a := alerts(); len(a) != 2 || !strings.Contains(a[0], "|Notify|") || !strings.Contains(a[1], "|CloseNotification|u|1|") {
 		t.Errorf("a day later, again, and the old one taken down: %q", a)
 	}
+	onScreen(gone)
 
 	// Every run that looks at the drives.
 	for _, args := range [][]string{{"status"}, {"scan"}, {"place"}, {"verify"}, {"verify", "-deep"}, {"replicate"}} {
@@ -118,17 +172,19 @@ func TestTheAlertForADriveThatShouldBeConnected(t *testing.T) {
 	desktop(true)
 	os.Rename(drive, drive+"-away")
 	cp(2, "connected", "-notify")
-	if a := alerts(); len(a) != 2 || !strings.Contains(a[0], "is not connected") || !strings.Contains(a[1], "|CloseNotification|u|7|") {
+	if a := alerts(); len(a) != 2 || !strings.Contains(a[0], "is not connected") || !strings.Contains(a[1], "|CloseNotification|u|2|") {
 		t.Errorf("a new loss is a new alert: %q", a)
 	}
+	onScreen(gone)
 	os.Rename(drive+"-away", drive)
 	desktop(false)
 	cp(0, "connected", "-notify")
 	desktop(true)
 	cp(0, "connected", "-notify")
-	if a := alerts(); len(a) != 1 || !strings.Contains(a[0], "|7|drive-removable-media|Desk disk is connected again|") {
+	if a := alerts(); len(a) != 1 || !strings.Contains(a[0], "|3|drive-removable-media|Desk disk is connected again|") {
 		t.Errorf("want the alert replaced: %q", a)
 	}
+	onScreen(back)
 	cp(0, "scan")
 
 	// Gone for good.
@@ -148,9 +204,35 @@ func TestTheAlertForADriveThatShouldBeConnected(t *testing.T) {
 	if a := alerts(); len(a) != 1 || !strings.Contains(a[0], "is not connected") {
 		t.Errorf("turned on again, it starts afresh: %q", a)
 	}
+
+	// Turned off while no desktop can be told, and that drive is not looked at again.
+	desktop(false)
 	cp(0, "target", "set", "-always-connected=false", "desk")
+	desktop(true)
 	cp(0, "status")
 	cp(0, "connected", "-notify")
+	onScreen(back, off, off)
+	cp(0, "connected", "-notify")
+	if a := alerts(); len(a) != 1 {
+		t.Errorf("told once: %q", a)
+	}
+
+	// Several checks at the same moment.
+	cp(0, "target", "set", "-always-connected", "desk")
+	together := func(want int) {
+		var all sync.WaitGroup
+		for range 5 {
+			all.Go(func() { cp(want, "connected", "-notify") })
+		}
+		all.Wait()
+	}
+	together(2)
+	onScreen(back, off, off, gone)
+	os.Rename(drive+"-away", drive)
+	together(0)
+	onScreen(back, off, off, back)
+	os.Rename(drive, drive+"-away")
+	cp(0, "target", "set", "-always-connected=false", "desk")
 	alerts()
 
 	// Somewhere else, under a name with a space in it. What is printed can be pasted.

@@ -174,3 +174,19 @@ func (p *Pantry) oneAtATime(ctx context.Context, waiting func()) (release func()
 		}
 	}
 }
+
+// LockFile waits until no other run has the file locked, and locks it. It gives up
+// after patience, and at once where files can't be locked, and then the caller goes
+// on without. The file itself stays: removing one that others wait for would let
+// two in.
+func LockFile(path string, patience time.Duration) (unlock func()) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	for end := time.Now().Add(patience); ; time.Sleep(20 * time.Millisecond) {
+		if held, err := tryLock(f); held || err != nil || time.Now().After(end) {
+			return func() { f.Close() }
+		}
+	}
+}
