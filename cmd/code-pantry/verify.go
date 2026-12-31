@@ -75,14 +75,14 @@ func cmdVerify(ctx context.Context, p *app.Pantry, deep bool, item string) error
 			if err := flushAndReport(p, "", false); err != nil {
 				return err
 			}
-			os.Exit(130)
+			return exitCode(130)
 		}
 		if len(rep.Errors) > 0 {
 			fmt.Println("What could be checked matches what the ledger recorded.")
 			if err := flushAndReport(p, "", false); err != nil {
 				return err
 			}
-			os.Exit(2)
+			return somethingWrong
 		} else if rep.Checked == 0 {
 			fmt.Println("Nothing was due. `verify --deep` checks everything regardless of tier.")
 		} else {
@@ -123,8 +123,7 @@ func cmdVerify(ctx context.Context, p *app.Pantry, deep bool, item string) error
 	}
 	// A non-zero exit so a timer or a CI step notices. The report above is for
 	// a human; this is for everything else.
-	os.Exit(2)
-	return nil
+	return somethingWrong
 }
 
 // mendHint says how a damaged mirror gets better. There is no checksum to look

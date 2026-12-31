@@ -45,7 +45,7 @@ func cmdPlace(ctx context.Context, p *app.Pantry, dryRun, paths bool, only strin
 	if !ok {
 		// Every item was still attempted. The exit code is for a script, which
 		// would otherwise take a drive with gaps in it for a complete one.
-		os.Exit(2)
+		return somethingWrong
 	}
 	return nil
 }

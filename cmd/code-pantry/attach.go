@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -70,7 +69,11 @@ func cmdAttach(ctx context.Context, p *app.Pantry, m target.Marker, notify bool)
 		}
 		if !ok {
 			tell(true, name+" is not complete", outcome(rep)+". The log says what went wrong.")
-			os.Exit(2)
+			return somethingWrong
+		}
+		if len(p.Inventory.Mistakes()) > 0 {
+			tell(true, name+" may not be complete", outcome(rep)+". There is a mistake in the inventory. The log says which.")
+			return nil // the caller reports it
 		}
 		tell(false, name+" is finished", outcome(rep)+". Eject it before you unplug it.")
 		return nil

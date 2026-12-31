@@ -602,3 +602,17 @@ func TestReviewWithoutATerminalPrintsFragments(t *testing.T) {
 		t.Errorf("fragments must print largest first (large at %d, small at %d)", li, si)
 	}
 }
+
+func TestAMistakeInTheInventoryIsOnEveryScreen(t *testing.T) {
+	p, _ := testPantry(t)
+	if strings.Contains(shown(loaded(t, p)), "MISTAKE") {
+		t.Error("there is no mistake yet")
+	}
+	p.Inventory.Assets[0].Recoverability = "not_recoverable_ofline"
+	m := loaded(t, p)
+	for _, key := range []string{"1", "2", "3", "4"} {
+		if m = press(t, m, key); !strings.Contains(shown(m), "1 MISTAKE IN THE INVENTORY") {
+			t.Errorf("screen %s does not say so", key)
+		}
+	}
+}

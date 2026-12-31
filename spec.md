@@ -65,6 +65,10 @@ app is built to serve.
 These five names are **a public interface**, not an internal enum: the `app-install`
 skill's `record-app.sh` validates against them by name today.
 
+A value that is none of the five counts as `unknown` and is reported by every
+command that reads the inventory. While any such mistake stands, nothing is removed
+from a hard mirror.
+
 ### `bootstrap_role` — how badly do you need it to get a machine running at all?
 
 `essential` · `useful` · `optional`

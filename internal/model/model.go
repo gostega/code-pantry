@@ -61,6 +61,16 @@ func (r Recoverability) Disposability() int {
 // Protected reports whether an item must survive a space squeeze.
 func (r Recoverability) Protected() bool { return r == NotRecoverable }
 
+// OrUnknown is the value, or unknown if it is none of the five. A ledger written
+// before misspelt values were set aside may hold one, and every renderer would
+// take it for something that can be remade.
+func (r Recoverability) OrUnknown() Recoverability {
+	if r.Valid() != nil {
+		return RecoverabilityUnknown
+	}
+	return r
+}
+
 func (r Recoverability) Valid() error {
 	for _, v := range Recoverabilities {
 		if r == v {
@@ -84,15 +94,6 @@ const (
 
 var BootstrapRoles = []BootstrapRole{Essential, Useful, Optional}
 
-func (b BootstrapRole) Valid() error {
-	for _, v := range BootstrapRoles {
-		if b == v {
-			return nil
-		}
-	}
-	return fmt.Errorf("bootstrap_role %q is not essential, useful or optional", b)
-}
-
 // Kind describes what a thing IS. Half of the two-axis model in ADR-0005; the
 // other half is Driver. Keeping them separate is what lets Go modules
 // (package-set/go) and the Go compiler (runtime/raw) both be expressible.
@@ -115,15 +116,6 @@ const (
 var Kinds = []Kind{
 	KindSource, KindPackageSet, KindRuntime, KindImageSet, KindRelease,
 	KindISO, KindModel, KindDataset, KindDocumentation, KindArchive, KindFile,
-}
-
-func (k Kind) Valid() error {
-	for _, v := range Kinds {
-		if k == v {
-			return nil
-		}
-	}
-	return fmt.Errorf("kind %q is not a known item kind", k)
 }
 
 // Driver describes how a thing is OBTAINED.
@@ -208,13 +200,7 @@ const (
 	Ignored    Classification = "ignored"
 )
 
-func (c Classification) Valid() error {
-	switch c {
-	case Managed, Unreviewed, Ignored:
-		return nil
-	}
-	return fmt.Errorf("classification %q is not managed, unreviewed or ignored", c)
-}
+var Classifications = []Classification{Managed, Unreviewed, Ignored}
 
 // DeriveStorageClass returns the class implied by a recoverability value.
 //

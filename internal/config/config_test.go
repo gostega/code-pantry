@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,7 +72,7 @@ func TestLoadInventoryReadsTheRealRepoFile(t *testing.T) {
 	if len(items) == 0 {
 		t.Fatal("expected the curated inventory to contain items")
 	}
-	for _, e := range inv.Validate() {
+	for _, e := range inv.Mistakes() {
 		t.Errorf("repo inventory.yaml does not validate: %v", e)
 	}
 	// Every item must come out with a cid and a resolved class, since the
@@ -96,7 +97,7 @@ func TestTheExampleInventoryLoads(t *testing.T) {
 	if len(inv.Items()) < 2 {
 		t.Fatalf("expected a git item and a raw item, got %d items", len(inv.Items()))
 	}
-	for _, e := range inv.Validate() {
+	for _, e := range inv.Mistakes() {
 		t.Errorf("examples/inventory.yaml does not validate: %v", e)
 	}
 }
@@ -273,5 +274,45 @@ func TestCuratedCIDsAreStableAcrossLoads(t *testing.T) {
 		if a[i].CID != b[i].CID {
 			t.Errorf("%s: cid changed between loads (%s → %s)", a[i].Name, a[i].CID, b[i].CID)
 		}
+	}
+}
+
+func TestEveryMistakeIsReportedAtOnceAndTheRestStillLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "inv.yaml")
+	os.WriteFile(path, []byte(`repos:
+  - name: tool
+    driver: gti
+    url: https://github.com/x/tool
+assets:
+  - name: photos
+    recoverability: not_recoverable_ofline
+  - recoverability: unknown
+  - name: sound
+    recoverability: not_recoverable_offline
+  - name: sound
+ignore:
+  - path: tmp
+`), 0o644)
+	inv, err := LoadInventory(path)
+	if err != nil {
+		t.Fatalf("a misspelt value must not stop the file from loading: %v", err)
+	}
+	var got []string
+	for _, m := range inv.Mistakes() {
+		got = append(got, m.Item+"/"+m.Field)
+	}
+	want := []string{"/name", "tool/driver", "photos/recoverability", "sound/name", "/ignore"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+	items := inv.Items()
+	if len(items) != 4 {
+		t.Fatalf("only the item with no name is left out: %+v", items)
+	}
+	if at := items[0].RelPath(); at != "source/tool.git" {
+		t.Errorf("a repo with a misspelt driver is still a repo: %s", at)
+	}
+	if items[1].Recoverability != model.RecoverabilityUnknown {
+		t.Errorf("photos is %q, want unknown", items[1].Recoverability)
 	}
 }
