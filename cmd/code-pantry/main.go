@@ -243,6 +243,11 @@ func run() (err error) {
 		}
 	}
 
+	newRuleFor := ""
+	if cmd == "target" && arg(1) == "set" && targetChangeFromFlags().Where != nil {
+		newRuleFor = arg(2)
+	}
+
 	p, err := app.Open(app.Options{
 		ConfigPath:    configPath,
 		InventoryPath: *inventory,
@@ -250,6 +255,7 @@ func run() (err error) {
 		Base:          *base,
 		TargetID:      *targetID,
 		CreateDirs:    writes,
+		NewRuleFor:    newRuleFor,
 	})
 	if err != nil {
 		if cmd == "attach" && *notify {

@@ -6,7 +6,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gostega/code-pantry/internal/app"
 )
+
+func cidLine(marker []byte) string {
+	for _, l := range strings.Split(string(marker), "\n") {
+		if strings.HasPrefix(l, "cid:") {
+			return l
+		}
+	}
+	return ""
+}
 
 // A rule with a misspelt value in it no longer calls for what is on the drive,
 // and a hard mirror removes what nothing calls for.
@@ -16,7 +27,7 @@ func TestAMisspeltRuleRemovesNothingAndCanBePutRight(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	base, drive, inv := filepath.Join(dir, "pantry"), filepath.Join(dir, "my drive"), filepath.Join(dir, "inventory.yaml")
+	base, drive, inv := filepath.Join(dir, "pantry"), filepath.Join(dir, "Lee's drive"), filepath.Join(dir, "inventory.yaml")
 	os.MkdirAll(filepath.Join(base, "assets"), 0o755)
 	os.Mkdir(drive, 0o755)
 	os.WriteFile(inv, []byte(`assets:
@@ -56,7 +67,7 @@ func TestAMisspeltRuleRemovesNothingAndCanBePutRight(t *testing.T) {
 
 	// Written by hand, or by a version that didn't check.
 	os.WriteFile(marker, []byte(strings.Replace(string(sound), "kind == iso ", "kind == isoo ", 1)), 0o644)
-	if out := cp(2, "place"); !strings.Contains(out, `"isoo" is not a valid kind`) || !strings.Contains(out, "target set '"+drive+"' -where") {
+	if out := cp(2, "place"); !strings.Contains(out, `"isoo" is not a valid kind`) || !strings.Contains(out, "target set "+app.ShellQuote(drive)+" -where") {
 		t.Errorf("nothing says what is wrong and how to fix it: %s", out)
 	}
 	if _, err := os.Stat(iso); err != nil {
@@ -69,5 +80,21 @@ func TestAMisspeltRuleRemovesNothingAndCanBePutRight(t *testing.T) {
 	}
 	if out := cp(0, "place"); strings.Contains(out, "isoo") {
 		t.Errorf("still wrong: %s", out)
+	}
+
+	// The same on the pantry's own disk, which otherwise stops every command.
+	marker = filepath.Join(base, ".code-pantry-target")
+	sound, _ = os.ReadFile(marker)
+	os.WriteFile(marker, append(sound, "\naccepts: {where: kind == isoo}\n"...), 0o644)
+	for _, args := range [][]string{{"targets"}, {"target", "set", "-yes", "-label", "x", base}, {"target", "set", "-yes", "-where", rule, drive},
+		{"target", "set", "-yes", "-where", "kind == isooo", base}} {
+		if out := cp(1, args...); !strings.Contains(out, "is not a valid kind") {
+			t.Errorf("%v: %s", args, out)
+		}
+	}
+	cp(0, "target", "set", "-yes", "-where", rule, base)
+	cp(0, "targets")
+	if now, _ := os.ReadFile(marker); !strings.Contains(string(now), "kind == iso ") || cidLine(now) != cidLine(sound) {
+		t.Errorf("want the same marker with another rule: %s", now)
 	}
 }

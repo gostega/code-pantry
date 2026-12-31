@@ -473,7 +473,7 @@ func parse(b []byte, err error, root string) (Marker, error) {
 	if err := m.Validate(); err != nil {
 		if errors.As(err, new(ruleError)) {
 			return m, fmt.Errorf("%s: %w. Nothing is written to it or removed from it until that is put right: "+
-				"code-pantry target set '%s' -where '…'", MarkerPath(root), err, root)
+				"code-pantry target set %s -where '…'", MarkerPath(root), err, ShellQuote(root))
 		}
 		return m, fmt.Errorf("%s: %w", MarkerPath(root), err)
 	}
@@ -623,4 +623,14 @@ func writeMarker(path string, m Marker) error {
 		"# refuses a newer schema rather than acting on rules it cannot see.\n" +
 		"\n"
 	return os.WriteFile(path, append([]byte(header), body...), 0o644)
+}
+
+// ShellQuote makes a path one word of a command somebody will paste.
+func ShellQuote(s string) string {
+	if !strings.ContainsFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+:@%", r))
+	}) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

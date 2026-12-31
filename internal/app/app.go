@@ -110,6 +110,10 @@ type Options struct {
 	// that it is offline rather than silently creating an empty pantry on the
 	// mountpoint.
 	CreateDirs bool
+	// NewRuleFor is the medium whose rule is about to be replaced, if any. When it
+	// is the pantry itself, a rule there that can't be read doesn't stop the
+	// pantry from opening, or nothing could replace it.
+	NewRuleFor string
 }
 
 // RootNote records a disagreement between where settings say the pantry is and
@@ -205,7 +209,7 @@ func Open(opts Options) (*Pantry, error) {
 		return nil, err
 	}
 	p.Store = st
-	if err := p.readLocalMarker(); err != nil {
+	if err := p.readLocalMarker(opts.NewRuleFor); err != nil {
 		st.Close()
 		return nil, err
 	}
@@ -218,8 +222,14 @@ func Open(opts Options) (*Pantry, error) {
 // else an unreadable marker means "that medium is not available"; on the
 // pantry itself it means the tool does not know what it is standing on, and
 // carrying on would be writing to a disk it cannot describe.
-func (p *Pantry) readLocalMarker() error {
-	m, err := target.Read(p.Settings.Base)
+func (p *Pantry) readLocalMarker(newRuleFor string) error {
+	read := target.Read
+	if a, err := os.Stat(newRuleFor); err == nil {
+		if b, err := os.Stat(p.Settings.Base); err == nil && os.SameFile(a, b) {
+			read = target.ReadToChange
+		}
+	}
+	m, err := read(p.Settings.Base)
 	switch {
 	case err == nil:
 		p.LocalMarker = &m
