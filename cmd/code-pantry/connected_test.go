@@ -228,6 +228,30 @@ echo "u $id"
 	}
 	together(2)
 	onScreen(back, off, off, gone)
+
+	// Another pantry knows the drive too, and there it may be unplugged.
+	first := base
+	base = filepath.Join(dir, "other pantry")
+	os.Mkdir(base, 0o755)
+	cp(0, "init")
+	os.Rename(drive+"-away", drive)
+	cp(0, "target", "add", "-yes", drive)
+	os.Rename(drive, drive+"-away")
+	cp(0, "connected", "-notify")
+	onScreen(back, off, off, gone)
+	base = first
+
+	// A check that fails while another holds the alerts says what is so when it
+	// gets its turn, and not what was so before.
+	unlock := app.LockFile(filepath.Join(run, "code-pantry", "lock"), time.Second)
+	os.WriteFile(inv, []byte("assets: [\n"), 0o644)
+	var late sync.WaitGroup
+	late.Go(func() { cp(2, "connected", "-notify") })
+	time.Sleep(500 * time.Millisecond)
+	os.WriteFile(inv, []byte("assets: []\n"), 0o644)
+	unlock()
+	late.Wait()
+	onScreen(back, off, off, gone)
 	os.Rename(drive+"-away", drive)
 	together(0)
 	onScreen(back, off, off, back)

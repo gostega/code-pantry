@@ -92,7 +92,7 @@ func (p *Pantry) Targets() ([]TargetView, error) {
 		} else {
 			// One at a time, once it has been looked for. Another run may be reading
 			// this, and must not find drives that are here marked as away.
-			if err := p.Store.SetTargetOffline(t.ID); err != nil {
+			if err := p.Store.SetTargetOffline(t.ID, t.Root); err != nil {
 				return nil, err
 			}
 			v.Online = false

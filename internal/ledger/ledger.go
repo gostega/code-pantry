@@ -651,15 +651,16 @@ func (s *Store) TargetByID(id string) (Target, bool, error) {
 	return t, true, nil
 }
 
-// SetTargetOffline marks a target that was looked for and not found, so that a
-// medium unplugged since the last run stops claiming to be reachable.
+// SetTargetOffline marks a target that was looked for at root and not found, so
+// that a medium unplugged since the last run stops claiming to be reachable. If
+// another run has found it somewhere else in the meantime, that stands.
 //
 // It does not touch last_seen: that is the date the drawer question turns on
 // — "when did I last actually have this drive in my hand" — and overwriting it
 // with the moment we noticed the drive was absent would destroy the only
 // number worth having.
-func (s *Store) SetTargetOffline(id string) error {
-	_, err := s.db.Exec(`UPDATE targets SET online=0 WHERE id=?`, id)
+func (s *Store) SetTargetOffline(id, root string) error {
+	_, err := s.db.Exec(`UPDATE targets SET online=0 WHERE id=? AND root=?`, id, root)
 	return err
 }
 
