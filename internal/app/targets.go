@@ -59,10 +59,6 @@ func (p *Pantry) Targets() ([]TargetView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := p.Store.SetTargetsOffline(); err != nil {
-		return nil, err
-	}
-
 	out := make([]TargetView, 0, len(known))
 	for _, t := range known {
 		v := TargetView{Target: t}
@@ -94,6 +90,11 @@ func (p *Pantry) Targets() ([]TargetView, error) {
 			v.Online = true
 			v.LastSeen = time.Now().UTC()
 		} else {
+			// One at a time, once it has been looked for. Another run may be reading
+			// this, and must not find drives that are here marked as away.
+			if err := p.Store.SetTargetOffline(t.ID); err != nil {
+				return nil, err
+			}
 			v.Online = false
 		}
 		out = append(out, v)
