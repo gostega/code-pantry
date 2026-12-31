@@ -224,8 +224,11 @@ func Open(opts Options) (*Pantry, error) {
 // carrying on would be writing to a disk it cannot describe.
 func (p *Pantry) readLocalMarker(newRuleFor string) error {
 	read := target.Read
-	if t, found, err := p.Store.TargetByID(newRuleFor); err == nil && found {
-		newRuleFor = t.Root
+	if _, err := target.ReadToChange(newRuleFor); err != nil {
+		// Not a drive's path, so it may be an id. `target set` looks in this order.
+		if t, found, err := p.Store.TargetByID(newRuleFor); err == nil && found {
+			newRuleFor = t.Root
+		}
 	}
 	if a, err := os.Stat(newRuleFor); err == nil {
 		if b, err := os.Stat(p.Settings.Base); err == nil && os.SameFile(a, b) {

@@ -93,11 +93,18 @@ func TestAMisspeltRuleRemovesNothingAndCanBePutRight(t *testing.T) {
 		}
 	}
 	broken, _ := os.ReadFile(marker)
-	cp(0, "target", "set", "-yes", "-where", rule, "local")
-	os.WriteFile(marker, broken, 0o644)
-	cp(0, "target", "set", "-yes", "-where", rule, base)
-	cp(0, "targets")
-	if now, _ := os.ReadFile(marker); !strings.Contains(string(now), "kind == iso ") || cidLine(now) != cidLine(sound) {
-		t.Errorf("want the same marker with another rule: %s", now)
+	for _, by := range []string{"local", base} {
+		os.WriteFile(marker, broken, 0o644)
+		cp(0, "target", "set", "-yes", "-where", rule, by)
+		cp(0, "targets")
+		if now, _ := os.ReadFile(marker); !strings.Contains(string(now), "kind == iso ") || cidLine(now) != cidLine(sound) {
+			t.Errorf("by %s: want the same marker with another rule: %s", by, now)
+		}
 	}
+
+	// A folder called what a drive's id is: the folder is meant.
+	t.Chdir(dir)
+	os.Rename(drive, filepath.Join(dir, "local"))
+	os.WriteFile(marker, broken, 0o644)
+	cp(1, "target", "set", "-yes", "-where", rule, "local")
 }
