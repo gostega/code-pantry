@@ -1,7 +1,7 @@
 name: ci
 # Once per change: here for a pull request, and from release.yml when it lands on
 # main or is released.
-# A bare `push:` beside `pull_request:` tests everything twice (Suite Conventions §3).
+# A bare `push:` beside `pull_request:` tests everything twice.
 on:
   pull_request:
   workflow_call:   # release.yml runs these checks before it builds anything

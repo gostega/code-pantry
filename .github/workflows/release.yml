@@ -4,7 +4,9 @@
 #                     names it (nothing for a commit already tagged), and the
 #                     tag, the static linux binaries and a GitHub pre-release
 #                     are made in this one job. So the newest rc is always
-#                     main, and an rc only ever exists after a merge.
+#                     main, and an rc only ever exists after a merge. A merge
+#                     overtaken by another before it publishes gets no rc of
+#                     its own: the next one's rc contains it.
 #   push of vX.Y.Z    a promotion: CI, then the same binaries and a GitHub
 #                     Release. The tag is pushed by a person or a session
 #                     ("promote rc"), on the commit of the rc being promoted.
@@ -30,17 +32,21 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release
-  cancel-in-progress: false   # a release half-published is worse than a queued one
-
+# Set per job, because only the tests can be stopped safely. The groups carry the
+# ref, so a merge to main never cancels a vX.Y.Z tag's run, waiting or running.
 jobs:
   ci:
     uses: ./.github/workflows/ci.yml
+    concurrency:
+      group: release-ci-${{ github.ref }}
+      cancel-in-progress: true    # a newer merge contains this one: test that instead
 
   publish:
     needs: ci
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-publish-${{ github.ref }}
+      cancel-in-progress: false   # stopped halfway, it could leave a tag with no release
     permissions:
       contents: write   # the rc tag, and the GitHub Release
     steps:

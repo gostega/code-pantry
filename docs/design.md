@@ -212,6 +212,12 @@ job that names the rc (`scripts/next-rc.sh`) is the same job that tags it,
 builds the static linux amd64/arm64 binaries, checks they carry the tag, and
 publishes the pre-release (`.github/workflows/release.yml`).
 
+When merges come close together, a newer one cancels the tests of the one before
+it, which then gets no rc of its own: the newer rc contains it, and its notes,
+which count from the last release, list it. Publishing is never cancelled, since
+stopping between pushing the tag and creating the release would leave a tag with
+no binaries. Release tags queue apart from `main`, so a merge can't cancel one.
+
 It is one job because a tag pushed with the workflow's own `GITHUB_TOKEN`
 starts no further workflow. A project that deploys an rc somewhere needs a
 separate credential so its tag can trigger the deploy; code-pantry deploys

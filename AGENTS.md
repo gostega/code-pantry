@@ -116,7 +116,8 @@ CI builds every binary anyone downloads (`.github/workflows/release.yml`):
 - **Each merge to `main` that passes CI** becomes the next release candidate.
   `scripts/next-rc.sh` names it, and CI tags it, builds static linux amd64 and
   arm64 binaries stamped with the tag, and publishes a GitHub pre-release with
-  `SHA256SUMS`. Don't cut rc tags by hand; a branch's builds stamp as
+  `SHA256SUMS`. A merge overtaken by a newer one is left out: the newer rc
+  contains it. Don't cut rc tags by hand; a branch's builds stamp as
   `<last tag>-<n>-g<sha>`.
 - **A release** is a `vX.Y.Z` tag on the commit of the rc being promoted,
   pushed only when the maintainer says to promote. CI publishes it the same
