@@ -23,26 +23,21 @@ const connectedUnit = "code-pantry-connected.service"
 
 // cmdConnected checks the drives that are meant to stay plugged in, and nothing
 // else. With notify it says so on the desktop: once when a drive goes, once a
-// day while it is away, and once when it is back.
+// day while it is away, and once when it is back. The caller holds the alerts' lock
+// then.
 func cmdConnected(p *app.Pantry, notify bool) error {
-	if p.Ephemeral {
-		err := fmt.Errorf("there is no pantry at %s (from %s), so its drives cannot be checked",
-			p.Settings.Base, p.ConfigSource)
+	all, gone, others, err := lookAtConnected(p)
+	if err != nil {
 		if notify {
 			alertUnchecked(err)
 		}
 		return err
 	}
-	all, err := p.AlwaysConnected()
-	if err != nil {
-		return err
-	}
-	gone, err := p.Disconnected()
-	if err != nil {
-		return err
-	}
 	if notify {
 		alertFor("pantry").clear("The pantry can be read again", "Its drives are being checked.")
+		for _, t := range others {
+			clearUnneeded(p, t) // when no desktop could be told as the setting was turned off
+		}
 	}
 	if len(all) == 0 {
 		fmt.Println("no drive is set to be always connected. To set one:")
@@ -53,7 +48,7 @@ func cmdConnected(p *app.Pantry, notify bool) error {
 	for _, d := range gone {
 		away[d.ID] = true
 		if notify {
-			alertFor(fileName(d.CID)).raise(d.Name()+" is not connected",
+			driveAlert(p, d.CID).raise(d.Name()+" is not connected",
 				"It should always be. "+upperFirst(d.Why)+". Last seen "+lastSeen(d.Target)+".")
 			watchMount(d.Target, false)
 		}
@@ -64,7 +59,7 @@ func cmdConnected(p *app.Pantry, notify bool) error {
 		}
 		fmt.Printf("%s is connected, at %s\n", t.ID, t.Root)
 		if notify {
-			alertFor(fileName(t.CID)).clear(app.Disconnected{Target: t}.Name()+" is connected again", "It is at "+t.Root+".")
+			driveAlert(p, t.CID).clear(app.Disconnected{Target: t}.Name()+" is connected again", "It is at "+t.Root+".")
 			watchMount(t, true)
 		}
 	}
@@ -72,6 +67,28 @@ func cmdConnected(p *app.Pantry, notify bool) error {
 		return somethingWrong
 	}
 	return nil
+}
+
+// lookAtConnected lists the drives that should always be connected, those of them
+// that are not, and the other drives.
+func lookAtConnected(p *app.Pantry) (all []ledger.Target, gone []app.Disconnected, others []ledger.Target, err error) {
+	if p.Ephemeral {
+		return nil, nil, nil, fmt.Errorf("there is no pantry at %s (from %s), so its drives cannot be checked",
+			p.Settings.Base, p.ConfigSource)
+	}
+	if all, err = p.AlwaysConnected(); err != nil {
+		return
+	}
+	if gone, err = p.Disconnected(); err != nil {
+		return
+	}
+	known, err := p.Store.Targets()
+	for _, t := range known {
+		if !t.AlwaysConnected {
+			others = append(others, t)
+		}
+	}
+	return
 }
 
 // reportDisconnected is the last thing a run prints, so that it is what is left
@@ -139,6 +156,27 @@ func alertFor(key string) alert {
 		return alert{} // nowhere to remember, so it is said every time
 	}
 	return alert{filepath.Join(dir, "code-pantry", "alert-"+key)}
+}
+
+// driveAlert is the alert for a drive of this pantry. Another pantry may know the
+// same drive and not mind it being away.
+func driveAlert(p *app.Pantry, cid string) alert {
+	return alertFor(fmt.Sprintf("%.8x-%s", sha256.Sum256([]byte(p.Settings.Base)), fileName(cid)))
+}
+
+// lockAlerts keeps two runs from raising the same alert, of which only one would
+// be remembered and taken down again. It waits for the other, but not for ever: an
+// alert too many is better than none.
+func lockAlerts() (unlock func()) {
+	file := alertFor("").file
+	if file == "" {
+		return func() {}
+	}
+	dir := filepath.Dir(file)
+	if os.MkdirAll(dir, 0o700) != nil {
+		return func() {}
+	}
+	return app.LockFile(filepath.Join(dir, "lock"), 30*time.Second)
 }
 
 // fileName is a drive's cid as part of the name of a file or a unit. The cid is
@@ -285,6 +323,7 @@ func checkConnectedSoon(p *app.Pantry, id string) {
 // setAlwaysConnected is `target set` when that is all it changes. It is not
 // confirmed: nothing on the drive changes, and nothing can be lost by it.
 func setAlwaysConnected(p *app.Pantry, id string, on bool) error {
+	defer lockAlerts()()
 	if err := p.SetAlwaysConnected(id, on); err != nil {
 		return err
 	}
@@ -297,11 +336,16 @@ func setAlwaysConnected(p *app.Pantry, id string, on bool) error {
 		fmt.Printf("%s may be unplugged again. When it is, runs skip it.\n", id)
 		if t, found, err := p.Store.TargetByID(id); err == nil && found {
 			// Turned on again later, it starts afresh.
-			alertFor(fileName(t.CID)).clear(app.Disconnected{Target: t}.Name()+" no longer has to be connected", "Runs skip it while it is away.")
+			clearUnneeded(p, t)
 		}
 	}
 	checkConnectedSoon(p, id)
 	return p.Flush()
+}
+
+// clearUnneeded takes down the alert for a drive that may be unplugged again.
+func clearUnneeded(p *app.Pantry, t ledger.Target) {
+	driveAlert(p, t.CID).clear(app.Disconnected{Target: t}.Name()+" no longer has to be connected", "Runs skip it while it is away.")
 }
 
 func checkInstalled() bool {

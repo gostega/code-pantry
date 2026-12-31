@@ -230,6 +230,12 @@ func run() (err error) {
 		"target": true, "place": true, "replicate": true, "verify": true, "forget": true, "": true,
 	}[cmd]
 
+	if cmd == "connected" && *notify {
+		// Before anything is looked at. A check that is overtaken could otherwise
+		// raise an alert for what another has since seen put right.
+		defer lockAlerts()()
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

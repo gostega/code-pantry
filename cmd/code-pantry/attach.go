@@ -131,9 +131,9 @@ func outcome(rep app.PlaceReport) string {
 }
 
 // tellDesktop shows a notification in place of the one with id replaces. It
-// returns its id, and whether a desktop took it. busctl comes with systemd, which is what started us;
-// notify-send is a package that may not be there. A machine with no desktop has
-// the log, so a failure here is not worth a word.
+// returns its id, and whether a desktop took it. busctl comes with systemd, which
+// is what started us; notify-send is a package that may not be there. A machine
+// with no desktop has the log, so a failure here is not worth a word.
 func tellDesktop(replaces int, urgent bool, title, body string) (id int, ok bool) {
 	level, stay := "1", "-1"
 	if urgent {
