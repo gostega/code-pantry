@@ -109,6 +109,10 @@ jobs:
       # The rc tag is pushed only now that the binaries exist and carry it, so a
       # failed build leaves no rc behind. Re-running is safe: an existing
       # Release has its assets replaced.
+      #
+      # GITHUB_TOKEN may not push a tag onto a commit whose workflow files differ
+      # from main's, so an rc overtaken by a change to them is refused. Nothing is
+      # published yet, and the newer rc contains this one: that is no failure.
       - name: Publish
         if: steps.tag.outputs.tag != ''
         env:
@@ -116,7 +120,12 @@ jobs:
           PRERELEASE: ${{ steps.tag.outputs.prerelease }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          [ "$PRERELEASE" = true ] && git push origin "refs/tags/$TAG"
+          if [ "$PRERELEASE" = true ] && ! git push origin "refs/tags/$TAG"; then
+            main=$(git ls-remote origin refs/heads/main | cut -f1)
+            if [ -z "$main" ] || [ "$main" = "$GITHUB_SHA" ]; then exit 1; fi
+            echo "No rc for ${GITHUB_SHA:0:7}: a newer merge overtook it, and its rc contains this one." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           assets=(dist/code-pantry-linux-amd64 dist/code-pantry-linux-arm64 dist/SHA256SUMS)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber "${assets[@]}"
