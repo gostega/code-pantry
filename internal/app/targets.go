@@ -342,7 +342,7 @@ func (c TargetChange) Apply(m target.Marker) target.Marker {
 // Like arming, it is a configure-time decision, so the caller confirms first
 // (AGENTS.md principle 5); nothing at use time asks again.
 func (p *Pantry) SetTarget(root string, c TargetChange) (before, after target.Marker, err error) {
-	before, err = target.Read(root)
+	before, err = target.ReadToChange(root)
 	if errors.Is(err, target.ErrNoMarker) {
 		return before, before, fmt.Errorf("%s is not a target yet — use: code-pantry target add %s", root, ShellQuote(root))
 	}
@@ -369,11 +369,4 @@ func (p *Pantry) SetTarget(root string, c TargetChange) (before, after target.Ma
 }
 
 // ShellQuote makes a path one word of a command somebody will paste.
-func ShellQuote(s string) string {
-	if !strings.ContainsFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+:@%", r))
-	}) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
+func ShellQuote(s string) string { return target.ShellQuote(s) }

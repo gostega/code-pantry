@@ -2,6 +2,7 @@ package rule
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -258,6 +259,9 @@ func (p *parser) parseTerm() (node, error) {
 			if !knownField(field) {
 				return nil, unknownField(field)
 			}
+			if _, err := literal(field, t); err != nil {
+				return nil, err
+			}
 			return inNode{lit: t.text, field: field}, nil
 		}
 		return nil, fmt.Errorf("a bare string %q is not a condition — write `field == %q`", t.text, t.text)
@@ -284,22 +288,35 @@ func (p *parser) parseTerm() (node, error) {
 	}
 	v := p.next()
 	switch v.kind {
-	case tokNumber:
-		return cmpNode{field: field, op: op, lit: Number(v.num)}, nil
-	case tokString, tokIdent:
-		lit := String(v.text)
-		if r, ok := rankOf(field, v.text); ok {
-			lit = Ranked(v.text, r)
-		} else if ranked(field) {
-			// A ranked field compared against a value that is not one of its
-			// values is a typo, and one that would silently never match.
-			return nil, fmt.Errorf("%q is not a valid %s — expected one of %s",
-				v.text, field, strings.Join(valuesOf(field), ", "))
+	case tokNumber, tokString, tokIdent:
+		lit, err := literal(field, v)
+		if err != nil {
+			return nil, err
 		}
 		return cmpNode{field: field, op: op, lit: lit}, nil
 	default:
 		return nil, fmt.Errorf("expected a value after %s, got %q", op, v.text)
 	}
+}
+
+// literal is what a value in a rule means for the field it is compared with. One
+// the field can never have is a typing mistake: the rule would match nothing, or
+// with != everything, and a hard mirror would remove what it no longer matched.
+func literal(field string, t token) (Value, error) {
+	if field == "size" {
+		if t.kind != tokNumber {
+			return Value{}, fmt.Errorf("size is compared with a number, such as 5G, and %q is not one", t.text)
+		}
+		return Number(t.num), nil
+	}
+	if there := Values(field); there != nil && !slices.Contains(there, t.text) {
+		return Value{}, fmt.Errorf("%q is not a valid %s — expected one of %s",
+			t.text, field, strings.Join(there, ", "))
+	}
+	if r, ok := rankOf(field, t.text); ok {
+		return Ranked(t.text, r), nil
+	}
+	return String(t.text), nil // a group called 2024 is a name, and not a number
 }
 
 func unknownField(name string) error {
@@ -324,7 +341,14 @@ var ranks = map[string]map[string]int{
 	},
 }
 
-func ranked(field string) bool { _, ok := ranks[field]; return ok }
+// named are the other fields with fixed values. They have no order. The model has
+// the same lists, and a test there keeps the two alike.
+var named = map[string][]string{
+	"kind": {"source", "package-set", "runtime", "image-set", "release", "iso",
+		"model", "dataset", "documentation", "archive", "file"},
+	"class":         {"source", "assets", "critical_assets"},
+	"storage_class": {"source", "assets", "critical_assets"},
+}
 
 func rankOf(field, value string) (int, bool) {
 	m, ok := ranks[field]
@@ -335,8 +359,12 @@ func rankOf(field, value string) (int, bool) {
 	return r, ok
 }
 
-func valuesOf(field string) []string {
-	m := ranks[field]
+// Values is every value a field can have, or nil when it can have any.
+func Values(field string) []string {
+	m, ok := ranks[field]
+	if !ok {
+		return named[field]
+	}
 	out := make([]string, 0, len(m))
 	// Ordered by rank so the message reads as the scale it is.
 	for i := 0; i < len(m); i++ {
