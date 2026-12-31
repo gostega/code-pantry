@@ -701,6 +701,7 @@ FROM items ORDER BY cid`)
 			&first, &last); err != nil {
 			return nil, err
 		}
+		r.Recoverability = r.Recoverability.OrUnknown()
 		r.FirstSeen, _ = time.Parse(stamp, first)
 		r.LastSeen, _ = time.Parse(stamp, last)
 		out = append(out, r)

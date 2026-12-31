@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/gostega/code-pantry/internal/app"
+	"github.com/gostega/code-pantry/internal/model"
 	"github.com/gostega/code-pantry/internal/render"
 	"github.com/gostega/code-pantry/internal/target"
 	"github.com/gostega/code-pantry/internal/tui"
@@ -116,13 +117,28 @@ emits YAML for you to paste. See docs/adr/0003.
 `
 
 func main() {
-	if err := run(); err != nil {
+	err := run()
+	var code exitCode
+	switch {
+	case errors.As(err, &code):
+		os.Exit(int(code))
+	case err != nil:
 		fmt.Fprintln(os.Stderr, "code-pantry:", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+// exitCode ends a run that has already said what is wrong. It is an error, and
+// not a call to os.Exit, so that what comes after the command still happens.
+type exitCode int
+
+func (c exitCode) Error() string { return fmt.Sprintf("exit code %d", int(c)) }
+
+// somethingWrong is for a run that did all it could and has something to report
+// that a timer or a script should notice.
+const somethingWrong exitCode = 2
+
+func run() (err error) {
 	var (
 		inventory = flag.String("inventory", "inventory.yaml", "curated inventory path")
 		cfg       = flag.String("config", "", "settings.yaml path")
@@ -246,6 +262,15 @@ func run() error {
 	}
 	defer p.Close()
 	reportRootNotes(p)
+	if cmd != "connected" {
+		// That one looks at the drives and at nothing in the inventory. A typing
+		// mistake there must not look like a drive that has gone.
+		defer func() {
+			if reportMistakes(os.Stderr, *inventory, p.Inventory.Mistakes()) && err == nil {
+				err = somethingWrong
+			}
+		}()
+	}
 
 	switch cmd {
 	case "":
@@ -360,6 +385,70 @@ func reportRootNotes(p *app.Pantry) {
 		fmt.Fprintf(os.Stderr, "note: %s does not exist — nothing is being written. Run `code-pantry init`.\n",
 			p.Settings.Base)
 	}
+}
+
+// reportMistakes says what in the inventory could not be meant as it is written.
+// It is the last thing a run prints, so that it is what is left on the screen,
+// and it never goes where a list of paths or a fragment is being piped.
+func reportMistakes(w io.Writer, inventory string, mistakes []model.Mistake) bool {
+	if len(mistakes) == 0 {
+		return false
+	}
+	what := "A MISTAKE"
+	if len(mistakes) > 1 {
+		what = fmt.Sprintf("%d MISTAKES", len(mistakes))
+	}
+	fmt.Fprintf(w, "\n  ✗ %s IN %s\n\n", what, inventory)
+	unsettled := false
+	for _, m := range mistakes {
+		name := m.Item
+		if name == "" {
+			name = "(no name)"
+		}
+		if m.Field == "ignore" {
+			name = "an ignore rule"
+		}
+		fmt.Fprintf(w, "  %s\n    %s", name, m.Field)
+		if m.Value != "" {
+			fmt.Fprintf(w, ": %s", m.Value)
+		}
+		fmt.Fprintln(w)
+		if len(m.Allowed) > 0 {
+			fmt.Fprintln(w, "      It can be:")
+			for _, line := range wrapped(m.Allowed, 70) {
+				fmt.Fprintf(w, "        %s\n", line)
+			}
+		} else {
+			fmt.Fprintf(w, "      It %s.\n", m.Wrong)
+		}
+		fmt.Fprintf(w, "      Until it is fixed, %s.\n\n", m.Meanwhile)
+		unsettled = unsettled || m.Unsettles
+	}
+	if unsettled {
+		fmt.Fprintln(w, "  Until then nothing is removed from any hard mirror, because a mistake can make")
+		fmt.Fprintln(w, "  something look unwanted.")
+	}
+	return true
+}
+
+// wrapped lays a list of words out in lines.
+func wrapped(words []string, width int) []string {
+	lines := []string{""}
+	for i, w := range words {
+		if i < len(words)-1 {
+			w += ","
+		}
+		last := &lines[len(lines)-1]
+		switch {
+		case *last == "":
+			*last = w
+		case len(*last)+1+len(w) <= width:
+			*last += " " + w
+		default:
+			lines = append(lines, w)
+		}
+	}
+	return lines
 }
 
 func cmdInit(p *app.Pantry) error {
@@ -501,7 +590,7 @@ func cmdScan(p *app.Pantry, accept string) error {
 	if len(changed) > 0 {
 		// As with verify: this usually runs under a timer, and a unit that
 		// failed is seen where a line in its log is not.
-		os.Exit(2)
+		return somethingWrong
 	}
 	return nil
 }
@@ -518,7 +607,7 @@ func flushAndReport(p *app.Pantry, only string, exit bool) error {
 		return err
 	}
 	if gone && exit {
-		os.Exit(2)
+		return somethingWrong
 	}
 	return nil
 }

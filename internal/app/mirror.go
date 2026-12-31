@@ -236,6 +236,13 @@ func (p *Pantry) unsafeToMirror(m target.Marker, wants []Want) error {
 		// found, reads exactly like "this drive should be empty".
 		return errors.New("its policy calls for nothing in this inventory, so removing the rest would empty it")
 	}
+	// A misspelt value can take an item out of a drive's rule. It would then look
+	// like something the drive is not meant to have, and its copy be removed.
+	for _, m := range p.Inventory.Mistakes() {
+		if m.Unsettles {
+			return fmt.Errorf("the inventory has a mistake in it (%s), so what belongs on it is not certain", m.Short())
+		}
+	}
 	inside := map[string]string{
 		p.Settings.Base: "the pantry itself", p.ConfigPath: "the settings file", p.InventoryPath: "the inventory",
 		p.Roots.Source: "part of the pantry", p.Roots.Assets: "part of the pantry", p.Roots.CriticalAssets: "part of the pantry",

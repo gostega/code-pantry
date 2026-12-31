@@ -191,6 +191,16 @@ func TestInventoriedFileIsNotAlsoADiscovery(t *testing.T) {
 	}
 }
 
+func TestSyncDoesNotGuessAtAMisspeltDriver(t *testing.T) {
+	p := pantry(t, "assets:\n  - name: thing\n    driver: rwa\n    url: http://127.0.0.1:9/thing\n")
+	p.Init()
+	p.Reconcile()
+	res := p.Sync(context.Background(), "")
+	if len(res.Results) != 0 || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0], `"rwa"`) {
+		t.Errorf("want it skipped by name, got %+v and %q", res.Results, res.Skipped)
+	}
+}
+
 func TestSyncSkipsDeferredDriversWithoutFailing(t *testing.T) {
 	// ADR-0005: a deferred driver is a roadmap entry, not an error.
 	inv := `assets:

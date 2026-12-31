@@ -681,6 +681,11 @@ func (p *Pantry) Sync(ctx context.Context, only string) SyncResult {
 		if only != "" && it.Name != only {
 			continue
 		}
+		if v, bad := it.Mistaken("driver"); bad {
+			// Guessing at another way to get it could fetch the wrong thing.
+			out.Skipped = append(out.Skipped, fmt.Sprintf("%s (there is no driver %q)", it.Name, v))
+			continue
+		}
 		if !it.Driver.Implemented() {
 			// ADR-0005: a deferred driver is a roadmap entry, not an error.
 			out.Skipped = append(out.Skipped,

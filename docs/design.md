@@ -97,6 +97,17 @@ picking alphabetically would mean the shelf you write to changes the day you add
 one. `-base` remains a per-run override *of the selected pantry*, so
 `-pantry go-bag -base /tmp/x` means "that pantry, temporarily over there".
 
+**A misspelt value doesn't stop the run.** It is set aside as it is read
+(`internal/model/mistake.go`), counts as not given, and is reported last by every
+command, which then exits with 2. Refusing the file would be simpler, and would
+stop `place` over a typing mistake on the day it is needed. A misspelt field *name*
+does refuse the file, because there is no telling what it was meant to say.
+
+The one thing that does stop is removal from a hard mirror, from every one of them
+and not only for the item concerned. A drive that takes `recoverability ==
+not_recoverable_offline` stops taking an item when one letter of that is missing,
+and the item's copy then looks like something to delete.
+
 **The ledger does not move.** The three content roots are relocatable — pointing
 critical assets at a portable drive is a config change, not a data-model change.
 `manifests/` is not, and `Roots.Resolve` disregards a `manifests:` root pinned in

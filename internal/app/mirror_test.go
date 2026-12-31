@@ -194,6 +194,9 @@ func TestAMirrorThatCannotTellRemovesNothing(t *testing.T) {
 			p.InventoryPath = filepath.Join(dir, "inventory.yaml")
 			write(t, p.InventoryPath, "")
 		},
+		"another item has a value that cannot be read": func(t *testing.T, p *Pantry, dir string) {
+			p.Inventory.Assets[2].Recoverability = "fully_recoverable_ofline"
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p, _ := placePantry(t)
@@ -212,6 +215,90 @@ func TestAMirrorThatCannotTellRemovesNothing(t *testing.T) {
 			}
 			if after := tree(t, dir); !slices.Equal(before, after) {
 				t.Errorf("before %q\nafter  %q", before, after)
+			}
+		})
+	}
+}
+
+// One letter missing took the only thing that could not be remade out of the
+// drive's rule, and the drive's copy went as something it was not meant to have.
+func TestAMisspeltValueNeverCostsADriveItsCopy(t *testing.T) { // gh #24
+	for _, c := range []struct{ where, field, right, wrong string }{
+		{"recoverability == not_recoverable_offline", "recoverability", "not_recoverable_offline", "not_recoverable_ofline"},
+		{"bootstrap_role == essential", "bootstrap_role", "essential", "esential"},
+		{"kind == iso", "kind", "iso", "isoo"},
+		{"class == critical_assets", "storage_class", "critical_assets", "critcal_assets"},
+	} {
+		t.Run(c.field, func(t *testing.T) {
+			base := t.TempDir()
+			inv := filepath.Join(base, "inv.yaml")
+			entry := func(value string) string {
+				fields := map[string]string{"recoverability": "not_recoverable_offline", "bootstrap_role": "essential",
+					"kind": "iso", "storage_class": "critical_assets"}
+				fields[c.field] = value
+				if c.field == "storage_class" && value == c.wrong {
+					fields["recoverability"] = "unknown" // or the right class would follow from it
+				}
+				out := "assets:\n"
+				for _, name := range []string{"photos", "other"} {
+					out += "  - name: " + name + "\n"
+					for k, v := range fields {
+						if name == "other" && k == c.field {
+							v = c.right
+						}
+						out += "    " + k + ": " + v + "\n"
+					}
+				}
+				return out
+			}
+			open := func(value string) *Pantry {
+				write(t, inv, entry(value))
+				p, err := Open(Options{Base: base, InventoryPath: inv, ConfigPath: isolatedConfig(t), CreateDirs: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { p.Close() })
+				if _, err := p.Init(); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := p.Reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			p := open(c.right)
+			write(t, filepath.Join(base, "critical-assets", "photos"), "1998")
+			write(t, filepath.Join(base, "critical-assets", "other"), "x")
+			if _, err := p.Scan(); err != nil {
+				t.Fatal(err)
+			}
+			opts := armed()
+			opts.Where = c.where
+			dir := addMedium(t, p, "stick", opts)
+			place(t, p)
+			at := filepath.Join(dir, "critical-assets", "photos")
+			if read(t, at) != "1998" {
+				t.Fatal("it should have been copied to begin with")
+			}
+
+			p = open(c.wrong)
+			if re := rehearse(t, p); len(re.Remove) != 0 {
+				t.Errorf("the dry run would remove %+v", re.Remove)
+			}
+			rep := place(t, p)
+			if n := mirrorNoteFor(t, rep); n.Blind == nil || !strings.Contains(n.Blind.Error(), "photos: "+c.field+" "+c.wrong) {
+				t.Errorf("it should name the mistake: %v", n.Blind)
+			}
+			if read(t, at) != "1998" {
+				t.Error("the drive lost its copy")
+			}
+
+			p = open(c.right)
+			if rep := place(t, p); len(rep.Mirrors) != 1 || rep.Mirrors[0].Blind != nil || len(removedBy(rep)) != 0 {
+				t.Errorf("once it is right the mirror should be exact again: %+v", rep.Mirrors)
+			}
+			if read(t, at) != "1998" {
+				t.Error("the drive lost its copy after the mistake was put right")
 			}
 		})
 	}

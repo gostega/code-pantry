@@ -9,6 +9,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -53,10 +54,10 @@ type IgnoreRule struct {
 
 func (r IgnoreRule) Validate() error {
 	if r.Path == "" && r.SHA256 == "" {
-		return fmt.Errorf("ignore rule needs a path or a sha256")
+		return errors.New("needs a path or a sha256")
 	}
 	if r.Reason == "" {
-		return fmt.Errorf("ignore rule for %q%q needs a reason", r.Path, r.SHA256)
+		return errors.New("needs a reason")
 	}
 	return nil
 }
@@ -83,6 +84,12 @@ func (inv *Inventory) itemsWithDrift() ([]model.Item, []model.Drift) {
 	var drift []model.Drift
 	for groupIdx, group := range [][]model.Item{inv.Repos, inv.Assets} {
 		for _, it := range group {
+			if it.Name == "" {
+				// Its path would be the whole folder it belongs in. Mistakes
+				// reports it.
+				continue
+			}
+			it.SetAsideMistakes()
 			// Being under `repos:` is a stronger signal than any URL heuristic.
 			// Most repository URLs have no .git suffix — github.com/ollama/ollama
 			// is the ordinary form — so inferring from the URL alone silently
@@ -108,26 +115,34 @@ func (inv *Inventory) itemsWithDrift() ([]model.Item, []model.Drift) {
 	return out, drift
 }
 
-// Validate reports every problem in the file at once, so someone fixing an
-// inventory sees the whole list in one pass rather than one error per run.
-func (inv *Inventory) Validate() []error {
-	var errs []error
+// Mistakes is every mistake in the file at once, so someone fixing an inventory
+// sees the whole list in one pass rather than one error per run. The run carries
+// on with what each one says it does meanwhile.
+func (inv *Inventory) Mistakes() []model.Mistake {
+	var out []model.Mistake
+	for _, group := range [][]model.Item{inv.Repos, inv.Assets} {
+		for _, it := range group {
+			if it.Name == "" {
+				out = append(out, it.AllMistakes()...)
+			}
+		}
+	}
 	seen := map[string]bool{}
 	for _, it := range inv.Items() {
-		if err := it.Validate(); err != nil {
-			errs = append(errs, err)
-		}
+		out = append(out, it.AllMistakes()...)
 		if seen[it.Name] {
-			errs = append(errs, fmt.Errorf("duplicate item name %q", it.Name))
+			out = append(out, model.Mistake{Item: it.Name, Field: "name", Value: it.Name, Unsettles: true,
+				Wrong: "is used by more than one item", Meanwhile: "the ledger keeps one record for all of them"})
 		}
 		seen[it.Name] = true
 	}
 	for _, r := range inv.Ignore {
 		if err := r.Validate(); err != nil {
-			errs = append(errs, err)
+			out = append(out, model.Mistake{Field: "ignore", Value: r.Path + r.SHA256, Wrong: err.Error(),
+				Meanwhile: "the rule still applies"})
 		}
 	}
-	return errs
+	return out
 }
 
 // LoadInventory reads the curated inventory. Unknown fields are an error: a
