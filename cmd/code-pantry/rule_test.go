@@ -92,6 +92,9 @@ func TestAMisspeltRuleRemovesNothingAndCanBePutRight(t *testing.T) {
 			t.Errorf("%v: %s", args, out)
 		}
 	}
+	broken, _ := os.ReadFile(marker)
+	cp(0, "target", "set", "-yes", "-where", rule, "local")
+	os.WriteFile(marker, broken, 0o644)
 	cp(0, "target", "set", "-yes", "-where", rule, base)
 	cp(0, "targets")
 	if now, _ := os.ReadFile(marker); !strings.Contains(string(now), "kind == iso ") || cidLine(now) != cidLine(sound) {

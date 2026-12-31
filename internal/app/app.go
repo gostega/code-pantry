@@ -110,7 +110,7 @@ type Options struct {
 	// that it is offline rather than silently creating an empty pantry on the
 	// mountpoint.
 	CreateDirs bool
-	// NewRuleFor is the medium whose rule is about to be replaced, if any. When it
+	// NewRuleFor is the path or the id of the medium whose rule is about to be replaced, if any. When it
 	// is the pantry itself, a rule there that can't be read doesn't stop the
 	// pantry from opening, or nothing could replace it.
 	NewRuleFor string
@@ -224,6 +224,9 @@ func Open(opts Options) (*Pantry, error) {
 // carrying on would be writing to a disk it cannot describe.
 func (p *Pantry) readLocalMarker(newRuleFor string) error {
 	read := target.Read
+	if t, found, err := p.Store.TargetByID(newRuleFor); err == nil && found {
+		newRuleFor = t.Root
+	}
 	if a, err := os.Stat(newRuleFor); err == nil {
 		if b, err := os.Stat(p.Settings.Base); err == nil && os.SameFile(a, b) {
 			read = target.ReadToChange
