@@ -8,6 +8,57 @@ A release candidate never gets its own section. Work accumulates in
 `## Unreleased` and that section is *renamed* when the release is promoted, so
 the reader of a promotion sees one entry per version rather than one per tag.
 
+## v0.2.0 — 2027-01-01
+
+### Added
+
+- `place` copies items onto the attached drives, checking every file by reading it back; `-dry-run` shows the plan, `-id` does one drive.
+- The list on each drive now says which drive it is, when it was last brought up to date, and the version, folder and file names of what is on it.
+- Each drive gets a README.txt at its top that says where the list of its contents is.
+- `place` makes a hard mirror exact: it deletes whatever the drive's policy does not call for, without asking. `place -dry-run` lists what would go.
+- Drives in mode auto are filled when they are plugged in, once `make install-attach` has been run; a notification says when each is finished.
+- a drive can be set to be always connected; when it isn't, runs report an error and the desktop shows an alert
+
+### Changed
+
+- Building from source now needs Go 1.26 or newer. The interactive view runs on Bubble Tea v2 and looks the same.
+
+### Fixed
+
+- A mistyped flag gets a one-line error rather than the full usage text.
+- `place` checks an item's whole shelf copy before replacing anything on a drive, and never writes outside the drive.
+- place: open a medium once and trust only what was opened
+- targets: tell two drives of the same name apart
+- place: go by the marker as it is when the medium is opened
+- `place` survives a FAT32 stick being pulled out the moment it finishes, and never replaces a drive's git mirror with a damaged one.
+- place: know its own unfinished files from somebody else's
+- place: leave a drive that will not flush, and put refs back after any failure
+- `scan` no longer records a damaged file as the correct one. It reports files that changed, and `scan -accept <item>` records a change you made yourself.
+- `place` repairs a drive's copy that `verify` has found damaged.
+- sync: refuse a web page where a file was asked for
+- verify checks git mirrors, which it used to skip, in the pantry and on drives
+- an item whose download failed is no longer listed as held
+- sync refuses a web page sent in place of a file, and keeps the copy it had
+- place no longer replaces a good git mirror on a drive with one that has lost its branches and tags
+- Commands no longer wait 5 seconds on a terminal that doesn't answer questions, such as a serial console.
+- A misspelt value in the inventory is reported by every command, and no longer makes a hard mirror delete a drive's copy of something that can't be remade.
+- A misspelt kind, class or storage_class in a drive's rule is refused, where a hard mirror could remove files over it. `target set -where` can replace a rule that can't be read.
+- A drive that is plugged in no longer shows as elsewhere for a moment while another run is checking.
+- The alert for a drive that should always be connected no longer stays up after it is out of date, and also appears when the pantry's records can't be read.
+
+Upgrade: manual step, before the first `place`. The ledger also gains two columns on first start; nothing
+in it changes.
+
+1. `place` now writes to drives, where it used to print a plan. Anything that runs it to look should run
+   `place -dry-run`.
+2. If a drive is already set to `-mirror hard`, run `place -dry-run` first: until now nothing was ever
+   removed from one.
+3. Run `code-pantry targets`. It names any drive whose rule has a mistake, which is no longer filled; put
+   it right with `code-pantry target set DRIVE -where '…'`. Before `make install-attach`, look there for
+   drives already in mode auto.
+4. A nightly scan, and commands that found nothing wrong before, can now exit with 2: a file has changed
+   or `inventory.yaml` has a misspelt value.
+
 ## v0.1.0 — 2026-12-21
 
 The first release. `v0.1.0-rc1` to `v0.1.0-rc9` led up to it; this release is
