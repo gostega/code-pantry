@@ -182,7 +182,8 @@ func (inv *Inventory) Mistakes() []model.Mistake {
 
 // LoadInventory reads the curated inventory. Unknown fields are an error: a
 // typo'd key in the file that decides what survives a disk squeeze must not be
-// silently discarded.
+// silently discarded. What could be read comes back with that error, for the one
+// command that reports everything at once (`lint`); nothing else may use it.
 func LoadInventory(path string) (*Inventory, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -194,6 +195,9 @@ func LoadInventory(path string) (*Inventory, error) {
 	dec.KnownFields(true)
 	var inv Inventory
 	if err := dec.Decode(&inv); err != nil {
+		if unread := new(yaml.TypeError); errors.As(err, &unread) {
+			return &inv, fmt.Errorf("%s: %w", path, err)
+		}
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &inv, nil
