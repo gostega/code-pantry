@@ -60,9 +60,9 @@ Each rule needs a `reason`, and a `path` or a `sha256`.
 
 | Field | What it is for | What it can be |
 |---|---|---|
-| `path` | The file or folder, from the pantry's top folder or in full. | a path |
+| `path` | The file, from its storage class's folder (`iso/old.iso`, not `assets/iso/old.iso`) or in full. | a path |
 | `sha256` | The file with these contents, wherever it is. Instead of a path. | 64 digits |
-| `recursive` | With a path: everything inside it too. | `true` or `false` |
+| `recursive` | Everything in the folder that `path` gives. Needs a full path. | `true` or `false` |
 | `reason` | Why. Required. | text |
 
 ## storage
