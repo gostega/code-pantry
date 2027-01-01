@@ -1,5 +1,4 @@
-# Keeps the CI actions on current majors (James, 2026-12-17: a Dependabot
-# entry per repo, after the suite drifted onto Node 20 actions).
+# Keeps the CI actions on current majors, with one pull request a month.
 version: 2
 updates:
   - package-ecosystem: github-actions
