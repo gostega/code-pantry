@@ -10,12 +10,13 @@
 # not come from this file.
 #
 # This file is yours from then on: code-pantry reads it and never writes it.
-# The two classifications, and every other field, are explained in the header
-# of the repository's own inventory.yaml, which is a full worked example of one
-# person's pantry. Don't sync that one unless you want their shelf.
+# The two classifications, and every other field, are explained in
+# docs/inventory.md in the repository. Its own inventory.yaml is a full worked
+# example of one person's pantry. Don't sync that one unless you want their shelf.
 #
 # Items need no `cid:` here: one is assigned the first time the item is seen,
-# and kept in the ledger from then on.
+# and kept in the ledger from then on. `code-pantry lint` prints them for you to
+# paste in, which you need to do before you rename an item.
 
 # The three storage classes live under the base by default (source/, assets/,
 # critical-assets/), and the ledger always lives in <base>/manifests. Set a

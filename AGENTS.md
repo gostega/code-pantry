@@ -102,6 +102,7 @@ make install-attach INVENTORY=…   # also separate: acts when a drive is plugge
 make uninstall          # takes back only what install placed
 make dev-publish        # port 8438; board twin 6438
 make changelog
+make docs               # docs/inventory.md, after a change to the inventory's fields
 ```
 
 `PREFIX` and `DESTDIR` are honoured; a `-dirty`

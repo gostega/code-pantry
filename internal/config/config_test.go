@@ -242,7 +242,7 @@ func TestRepoInventoryIsCleanAndIsNotModifiedByLoading(t *testing.T) {
 		}
 		// Every curated item now carries its own cid, so identity survives a
 		// rename rather than being re-derived from the name (ADR-0008).
-		if it.CID == "" {
+		if !it.CIDDeclared {
 			t.Errorf("item %q has no cid in the curated file", it.Name)
 		}
 	}

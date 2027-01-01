@@ -30,7 +30,7 @@ DESTDIR ?=
 # lands somewhere nobody looks, so unset means nothing is staged.
 PANTRY  ?=
 
-.PHONY: build test run release fmt vet clean check-cgo dev-publish dev-publish-stop \
+.PHONY: build test run release fmt vet docs clean check-cgo dev-publish dev-publish-stop \
         backlog-publish backlog-publish-stop changelog check-port \
         install uninstall install-timer uninstall-timer install-attach uninstall-attach \
         install-connected uninstall-connected stage check-stamp
@@ -49,6 +49,10 @@ fmt:
 
 vet:
 	$(GOFLAGS) go vet ./...
+
+# docs/inventory.md, from the model. A test fails when it is out of date.
+docs:
+	WRITE_DOCS=1 $(GOFLAGS) go test -count=1 -run TestTheFieldReferenceIsUpToDate ./internal/config
 
 # ADR-0001: the binary must be genuinely static. A cgo dependency sneaking in
 # would silently produce a dynamically-linked binary that fails on a rescue ISO.

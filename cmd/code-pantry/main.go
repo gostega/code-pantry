@@ -54,6 +54,8 @@ Commands:
                -reserve; a flag given as "" clears that field.
                -always-connected works by the drive's id too, while it is away
   target show  what a medium says about itself
+  lint         everything to put right in inventory.yaml, with a cid to paste into
+               each item that has none
   drift        uses of superseded field names in inventory.yaml
   forget       remove an item the inventory no longer lists from the ledger,
                with its recorded copies; never touches any bytes
@@ -254,7 +256,7 @@ func run() (err error) {
 		newRuleFor = arg(2)
 	}
 
-	p, err := app.Open(app.Options{
+	opts := app.Options{
 		ConfigPath:    configPath,
 		InventoryPath: *inventory,
 		Pantry:        *pantry,
@@ -262,7 +264,11 @@ func run() (err error) {
 		TargetID:      *targetID,
 		CreateDirs:    writes,
 		NewRuleFor:    newRuleFor,
-	})
+	}
+	if cmd == "lint" {
+		return cmdLint(os.Stdout, opts)
+	}
+	p, err := app.Open(opts)
 	if err != nil {
 		if cmd == "attach" && *notify {
 			tellDesktop(0, true, mediumName(attached)+" was not filled", err.Error())

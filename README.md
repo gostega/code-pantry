@@ -67,7 +67,11 @@ A SHA3-256 looks the same and never matches. Other items carry on after a failur
 and `sync` still exits with 0.
 
 `./inventory.yaml` is the default; `-inventory <path>` points anywhere else.
-The header of the repository's `inventory.yaml` documents every field.
+[`docs/inventory.md`](docs/inventory.md) lists every field and the values it can have.
+
+**`code-pantry lint` lists everything there is to put right in the file,** and changes
+nothing. For an item with no `cid` it prints one to paste in. That is what keeps an
+item the same one when you rename it. It exits with 2 when it has anything to say.
 
 **A misspelt value is reported, and the run carries on.** Every command that reads
 the inventory names the item and the values there are, as the last thing it prints,
@@ -82,7 +86,8 @@ and exits with 2. Until you fix it:
 - nothing is removed from any [hard mirror](#a-drive-that-holds-exactly-this),
   because the mistake may be what makes something on it look unwanted.
 
-A misspelt field *name* is different: the file isn't read at all.
+A misspelt field *name* is different: the file isn't read at all. `lint` still checks
+the rest of it.
 
 ## The two axes
 
@@ -146,7 +151,7 @@ reasons in it, and those reasons are the most valuable thing in the file.
 `code-pantry --help` lists every command in the build you have. What works:
 
 - **The shelf:** `init`, `sync` (git mirrors, and downloaded files checked
-  against a declared checksum), `scan`, `status`, `list`, `drift`,
+  against a declared checksum), `scan`, `status`, `list`, `lint`, `drift`,
   `discovered`, `review`, `verify`, `export`, and the interactive view you get
   by running `code-pantry` with no arguments. `forget <name>` removes an item
   you have taken out of `inventory.yaml` from the ledger, with its recorded
