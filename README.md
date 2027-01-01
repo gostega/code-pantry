@@ -18,8 +18,8 @@ Boring and reliable on purpose. A pantry, not a sync daemon.
 
 - **A release binary**, no toolchain needed: static linux `amd64` and `arm64`
   builds, with `SHA256SUMS`, on the
-  [Releases](https://github.com/gostega/code-pantry/releases) page. Every merge
-  to `main` publishes a pre-release; tagged versions are full releases.
+  [Releases](https://github.com/gostega/code-pantry/releases) page. Merges
+  to `main` publish pre-releases; tagged versions are full releases.
 
   ```bash
   sha256sum -c --ignore-missing SHA256SUMS

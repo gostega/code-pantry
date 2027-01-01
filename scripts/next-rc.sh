@@ -8,6 +8,8 @@
 #   never go backwards.
 # - Nothing for a release cut ("CHANGELOG: cut v…" or the merge that brings one
 #   in), or when nothing but CHANGELOG.md has changed since the last release.
+#   A cut that overtook a merge still in CI does get one: that merge's run was
+#   cancelled, so this is the only rc its change will have.
 # - The version is the next one after the last release reachable from <rev>:
 #   a minor bump if any commit since then carries "Changelog: added", a patch
 #   bump otherwise, so a feature moves the rc line to the next minor.
@@ -24,7 +26,10 @@ if git tag --contains "$rev" --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-rc
   exit 0
 fi
 if git log -1 --format=%s "$rev" | grep -E '^CHANGELOG: cut v|^Merge release v' >/dev/null; then
-  exit 0
+  newest=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$rev" 2>/dev/null || true)
+  if [ -z "$newest" ] || [ -z "$(git diff --name-only "$newest" "$rev" -- . ':!CHANGELOG.md')" ]; then
+    exit 0
+  fi
 fi
 
 # The highest release merged into <rev>, the same one scripts/changelog.sh

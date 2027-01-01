@@ -4,7 +4,9 @@
 #                     names it (nothing for a commit already tagged), and the
 #                     tag, the static linux binaries and a GitHub pre-release
 #                     are made in this one job. So the newest rc is always
-#                     main, and an rc only ever exists after a merge.
+#                     main, and an rc only ever exists after a merge. A merge
+#                     overtaken by another before it publishes gets no rc of
+#                     its own: the next one's rc contains it.
 #   push of vX.Y.Z    a promotion: CI, then the same binaries and a GitHub
 #                     Release. The tag is pushed by a person or a session
 #                     ("promote rc"), on the commit of the rc being promoted.
@@ -30,17 +32,23 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release
-  cancel-in-progress: false   # a release half-published is worse than a queued one
-
+# Set per job, because only the tests can be stopped safely. The groups carry the
+# ref, so a merge to main never cancels a vX.Y.Z tag's run, waiting or running.
 jobs:
   ci:
     uses: ./.github/workflows/ci.yml
+    concurrency:
+      group: release-ci-${{ github.ref }}
+      # A newer merge contains this one: test that instead. A rerun waits its turn,
+      # since it may be of an older merge than the one being tested.
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
 
   publish:
     needs: ci
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-publish-${{ github.ref }}
+      cancel-in-progress: false   # stopped halfway, it could leave a tag with no release
     permissions:
       contents: write   # the rc tag, and the GitHub Release
     steps:
@@ -103,6 +111,10 @@ jobs:
       # The rc tag is pushed only now that the binaries exist and carry it, so a
       # failed build leaves no rc behind. Re-running is safe: an existing
       # Release has its assets replaced.
+      #
+      # GITHUB_TOKEN may not push a tag onto a commit whose workflow files differ
+      # from main's, so an rc overtaken by a change to them is refused. Nothing is
+      # published yet, and the newer rc contains this one: that is no failure.
       - name: Publish
         if: steps.tag.outputs.tag != ''
         env:
@@ -110,7 +122,20 @@ jobs:
           PRERELEASE: ${{ steps.tag.outputs.prerelease }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          [ "$PRERELEASE" = true ] && git push origin "refs/tags/$TAG"
+          if [ "$PRERELEASE" = true ] && ! git push origin "refs/tags/$TAG"; then
+            # Ask what is there: the tag can be taken and only the answer lost.
+            refs=$(git ls-remote origin refs/heads/main "refs/tags/$TAG^{}")
+            main=$(awk '$2 == "refs/heads/main" { print $1 }' <<<"$refs")
+            tagged=$(awk '$2 ~ "^refs/tags/" { print $1 }' <<<"$refs")
+            if [ "$tagged" = "$GITHUB_SHA" ]; then
+              echo "$TAG is there all the same: carrying on."
+            elif [ -n "$tagged" ] || [ -z "$main" ] || [ "$main" = "$GITHUB_SHA" ]; then
+              exit 1
+            else
+              echo "No rc for ${GITHUB_SHA:0:7}: a newer merge overtook it, and its rc contains this one." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
           assets=(dist/code-pantry-linux-amd64 dist/code-pantry-linux-arm64 dist/SHA256SUMS)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber "${assets[@]}"
