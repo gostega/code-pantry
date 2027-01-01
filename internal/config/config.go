@@ -11,6 +11,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -79,7 +80,25 @@ func (inv *Inventory) ItemsWithDrift() ([]model.Item, []model.Drift) {
 	return inv.itemsWithDrift()
 }
 
+// sharedCIDs is every cid that more than one item gives, which is what copying an
+// entry to start a new one leaves behind.
+func (inv *Inventory) sharedCIDs() map[string]bool {
+	seen, shared := map[string]bool{}, map[string]bool{}
+	for _, group := range [][]model.Item{inv.Repos, inv.Assets} {
+		for _, it := range group {
+			if it.Name == "" || it.CID == "" {
+				continue // an item with no name is left out altogether
+			}
+			shared[it.CID] = shared[it.CID] || seen[it.CID]
+			seen[it.CID] = true
+		}
+	}
+	maps.DeleteFunc(shared, func(_ string, more bool) bool { return !more })
+	return shared
+}
+
 func (inv *Inventory) itemsWithDrift() ([]model.Item, []model.Drift) {
+	shared := inv.sharedCIDs()
 	out := make([]model.Item, 0, len(inv.Repos)+len(inv.Assets))
 	var drift []model.Drift
 	for groupIdx, group := range [][]model.Item{inv.Repos, inv.Assets} {
@@ -90,6 +109,12 @@ func (inv *Inventory) itemsWithDrift() ([]model.Item, []model.Drift) {
 				continue
 			}
 			it.SetAsideMistakes()
+			if shared[it.CID] {
+				// Believed, it would make two items one: the ledger would rename
+				// the first to the second, and so would every drive that has it.
+				// By name, the ledger still knows whose it was.
+				it.CID = ""
+			}
 			// Being under `repos:` is a stronger signal than any URL heuristic.
 			// Most repository URLs have no .git suffix — github.com/ollama/ollama
 			// is the ordinary form — so inferring from the URL alone silently
@@ -124,6 +149,16 @@ func (inv *Inventory) Mistakes() []model.Mistake {
 		for _, it := range group {
 			if it.Name == "" {
 				out = append(out, it.AllMistakes()...)
+			}
+		}
+	}
+	shared := inv.sharedCIDs()
+	for _, group := range [][]model.Item{inv.Repos, inv.Assets} {
+		for _, it := range group {
+			if it.Name != "" && shared[it.CID] {
+				out = append(out, model.Mistake{Item: it.Name, Field: "cid", Value: it.CID, Unsettles: true,
+					Wrong:     "is given to more than one item. Keep it in the one that had it first, and take the line out of the other",
+					Meanwhile: "it is not used, and the item is known by its name"})
 			}
 		}
 	}

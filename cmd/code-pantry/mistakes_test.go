@@ -80,3 +80,80 @@ func TestEveryCommandReportsAMistakeInTheInventory(t *testing.T) { // gh #24
 		t.Errorf("the page on the drive should not say it might be remade (%v)", err)
 	}
 }
+
+// Copying an entry to start a new one copies its cid. The two must not become one:
+// the drive's only copy of the first would be renamed to the second.
+func TestACopiedCIDDoesNotMakeTwoItemsOne(t *testing.T) { // gh #39
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "code-pantry")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	base, drive, inv := filepath.Join(dir, "pantry"), filepath.Join(dir, "drive"), filepath.Join(dir, "inventory.yaml")
+	os.MkdirAll(filepath.Join(base, "assets"), 0o755)
+	os.Mkdir(drive, 0o755)
+	for _, name := range []string{"photos", "letters"} {
+		os.WriteFile(filepath.Join(base, "assets", name), []byte("the "+name), 0o644)
+	}
+	const cid, other = "01M0V7S977GGHYB36KX006K988", "01M0V7S977GGHYB36KX006K989"
+	write := func(entries ...string) {
+		text := "assets:\n"
+		for i := 0; i < len(entries); i += 2 {
+			text += "  - {name: " + entries[i] + ", storage_class: assets, cid: " + entries[i+1] + "}\n"
+		}
+		os.WriteFile(inv, []byte(text), 0o644)
+	}
+	cp := func(wantExit int, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(bin, append([]string{"-inventory", inv, "-base", base, "-config", filepath.Join(dir, "settings.yaml")}, args...)...)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}
+		out, _ := cmd.CombinedOutput()
+		if code := cmd.ProcessState.ExitCode(); code != wantExit {
+			t.Errorf("%v: exit %d, want %d\n%s", args, code, wantExit, out)
+		}
+		return string(out)
+	}
+	holds := func(names ...string) {
+		t.Helper()
+		there, _ := os.ReadDir(filepath.Join(drive, "assets"))
+		if len(there) != len(names) {
+			t.Errorf("the drive has %v, want %v", there, names)
+		}
+		for _, name := range names {
+			if got, _ := os.ReadFile(filepath.Join(drive, "assets", name)); string(got) != "the "+name {
+				t.Errorf("%s on the drive is %q", name, got)
+			}
+		}
+	}
+
+	write("photos", cid)
+	cp(0, "init")
+	cp(0, "scan")
+	cp(0, "target", "add", "-yes", "-id", "stick", "-fill", "mirror", "-mirror", "hard", "-where", "size >= 0", drive)
+	cp(0, "place")
+	holds("photos")
+
+	write("photos", cid, "letters", cid)
+	if out := cp(2, "place"); !strings.Contains(out, "letters\n    cid: "+cid) || !strings.Contains(out, "photos\n    cid: "+cid) {
+		t.Errorf("should name both: %s", out)
+	}
+	holds("photos", "letters")
+	if out := cp(2, "list"); !strings.Contains(out, cid+"  photos") || !strings.Contains(out, "letters") {
+		t.Errorf("photos keeps its cid, and letters has one of its own:\n%s", out)
+	}
+
+	// Taken out of the wrong one.
+	write("photos", "''", "letters", cid)
+	if out := cp(1, "place"); !strings.Contains(out, "gives letters the cid "+cid+", which is the cid of photos") {
+		t.Errorf("should say whose it is: %s", out)
+	}
+	holds("photos", "letters")
+
+	// Put right, either way round in the file.
+	write("letters", other, "photos", cid)
+	cp(0, "place")
+	holds("photos", "letters")
+	if out := cp(0, "list"); !strings.Contains(out, cid+"  photos") || !strings.Contains(out, other+"  letters") {
+		t.Errorf("each has the cid it gives:\n%s", out)
+	}
+}

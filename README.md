@@ -76,6 +76,9 @@ and exits with 2. Until you fix it:
 - a misspelt `recoverability` counts as `unknown`, so the item shows as INVESTIGATE;
 - an item with a misspelt `driver` isn't fetched;
 - anything else counts as not given;
+- a `cid` given to two items is used for neither, and both are known by their names.
+  It happens when you copy an entry to start a new one: take the `cid` line out of
+  the new one;
 - nothing is removed from any [hard mirror](#a-drive-that-holds-exactly-this),
   because the mistake may be what makes something on it look unwanted.
 
