@@ -5,6 +5,14 @@ name: ci
 on:
   pull_request:
   workflow_call:   # release.yml runs these checks before it builds anything
+
+# A newer push to a pull request stops the run testing the older one. run_id keeps
+# this from cancelling anything else: release.yml has its own rules for main, where
+# a newer merge can cancel an older one's tests, and for tags.
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
