@@ -52,13 +52,13 @@ jobs:
     permissions:
       contents: write   # the rc tag, and the GitHub Release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Load-bearing: git describe (the stamp) and next-rc.sh both need
           # every tag, and a shallow clone has none, so the binary reads `dev`.
           fetch-depth: 0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with: { go-version: '1.26.x' }
 
       - name: Which tag
