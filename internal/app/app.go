@@ -414,6 +414,11 @@ func (p *Pantry) Reconcile() (int, error) {
 			// The ledger holds this name under a cid it minted before the
 			// curator wrote one down. Move the row onto the declared identity
 			// rather than colliding with it on the unique name index.
+			if owner, taken := p.Store.NameOf(items[i].CID); taken {
+				return i, fmt.Errorf("the inventory gives %s the cid %s, which is the cid of %s. "+
+					"Take that line out of %[1]s; if %[3]s has none, put it there",
+					items[i].Name, items[i].CID, owner)
+			}
 			if err := p.Store.AdoptCID(cid, items[i].CID); err != nil {
 				return i, err
 			}

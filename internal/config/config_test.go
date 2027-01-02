@@ -290,6 +290,12 @@ assets:
   - name: sound
     recoverability: not_recoverable_offline
   - name: sound
+  - name: letters
+    cid: 01M0V7S977GGHYB36KX006K988
+  - name: diary
+    cid: 01M0V7S977GGHYB36KX006K988
+  - name: maps
+    cid: 01M0V7S977GGHYB36KX006K989
 ignore:
   - path: tmp
 `), 0o644)
@@ -301,12 +307,12 @@ ignore:
 	for _, m := range inv.Mistakes() {
 		got = append(got, m.Item+"/"+m.Field)
 	}
-	want := []string{"/name", "tool/driver", "photos/recoverability", "sound/name", "/ignore"}
+	want := []string{"/name", "letters/cid", "diary/cid", "tool/driver", "photos/recoverability", "sound/name", "/ignore"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 	items := inv.Items()
-	if len(items) != 4 {
+	if len(items) != 7 {
 		t.Fatalf("only the item with no name is left out: %+v", items)
 	}
 	if at := items[0].RelPath(); at != "source/tool.git" {
@@ -314,5 +320,8 @@ ignore:
 	}
 	if items[1].Recoverability != model.RecoverabilityUnknown {
 		t.Errorf("photos is %q, want unknown", items[1].Recoverability)
+	}
+	if a, b, c := items[4], items[5], items[6]; a.CID == b.CID || a.CIDDeclared || b.CIDDeclared || !c.CIDDeclared {
+		t.Errorf("a shared cid belongs to neither, and another's stands: %+v", items[4:])
 	}
 }

@@ -297,6 +297,12 @@ func (s *Store) FindByName(name string) (string, bool) {
 	return cid, true
 }
 
+// NameOf is the name of the item that has a cid, if any has.
+func (s *Store) NameOf(cid string) (name string, found bool) {
+	err := s.db.QueryRow(`SELECT name FROM items WHERE cid = ?`, cid).Scan(&name)
+	return name, err == nil
+}
+
 // RecordPresence notes that an item's bytes were seen on a target.
 //
 // An observation that carries no checksum does NOT erase the one already
